@@ -112,6 +112,12 @@ async function student(stage: number, i: number, ip: string, samples: Sample[]) 
   r.signedUp = queued(a) || queued(b);
   r.duplicateOk = queued(a) && queued(b) ? a.json?.status === b.json?.status : r.signedUp;
   if (!r.signedUp) r.errors.push(`signup ${a.status} ${String(a.json?.status ?? a.err ?? "")}`);
+  if (r.signedUp && SMTP) {
+    // impatient student: presses "Resend" twice while the first email is still waiting. Both clicks must join the
+    // queued email — the test SMTP server then proves each address received exactly one email.
+    const clicks = await Promise.all([0, 300].map((d) => sleep(d).then(() => call(samples, "POST /api/auth/resend", `${BASE}/api/auth/resend`, post({ email, requestId: crypto.randomUUID() })))));
+    r.resendHeld = clicks.every((c) => (c.status === 202 && c.json?.requestId === undefined) || c.status === 429);
+  }
   if (r.signedUp) {
     // the page polls from every 3 s, slowing to every 15 s
     for (let k = 0; performance.now() - t0 < POLL_LIMIT_MS; k++) {
@@ -127,9 +133,10 @@ async function student(stage: number, i: number, ip: string, samples: Sample[]) 
         break;
       }
     }
-    const resend = await call(samples, "POST /api/auth/resend", `${BASE}/api/auth/resend`, post({ email, requestId: crypto.randomUUID() }));
-    // the answer is generic (202) by design; with --smtp the test SMTP server proves no second email went out
-    r.resendHeld = (resend.status === 202 && resend.json?.requestId === undefined) || resend.status === 429;
+    if (!SMTP) {
+      const resend = await call(samples, "POST /api/auth/resend", `${BASE}/api/auth/resend`, post({ email, requestId: crypto.randomUUID() }));
+      r.resendHeld = (resend.status === 202 && resend.json?.requestId === undefined) || resend.status === 429; // generic answer by design
+    }
   }
   const garage = await call(samples, "GET /garage", `${BASE}/garage`, { ip });
   r.pageOk = garage.status === 200;

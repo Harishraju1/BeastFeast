@@ -17,6 +17,15 @@ Last updated: 2026-12-02 (own SMTP server for all email, SMTP EMAIL MONITORING, 
 > - Verified live: Gmail login over TLS; one real email accepted (250) with a genuine link that confirmed a throwaway
 >   account, single use, password sign-in after (`scripts/smtp-e2e.ts`, account deleted). Capacity: personal Gmail
 >   ≈ 500/day, app set to 450/day and 20/min — 1,000 confirmations in one day do not fit one Gmail account.
+> - SMTP load tests (`LOAD_TEST_RESULTS-smtp-*.md`; real SMTP with STARTTLS + login to a local test SMTP server that
+>   delivers nothing, 400 ms reply, arrivals over 10 s, one campus IP, two early "Resend" clicks per student):
+>   100/250/500/1,000 students → 100 % sign-up, 100 % accepted by SMTP, 0 duplicate emails, every email with a link,
+>   0 HTTP 429; sign-up p95 1.4 / 1.8 / 2.3 / 3.6 s. Status polls had 147 connection/5xx errors at 1,000 on the single
+>   local server (retried by the page). Gmail-like 450/day limit: queue stops at exactly 450, 1,000 accounts still
+>   created; with the queue set too high, 84 "550 5.4.5" refusals all became retries, none failed. Not tested here:
+>   real Gmail throughput/inbox delivery and Supabase's sign-in endpoint.
+> - Supabase native Custom SMTP: being entered by the user in the dashboard (2026-12-02); branded "Confirm signup"
+>   template with a link to `/auth/confirm` in `supabase/email-templates/confirm-signup.html`.
 
 > **2026-12-02, workshop capacity (≈1,000 students)** — details: DEPLOYMENT_CHECKLIST.md (Option B), LOAD_TEST_RESULTS-*.md:
 > - **Root cause of the workshop failure:** every sign-up asked Supabase Auth's built-in mailer for a confirmation

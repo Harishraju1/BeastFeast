@@ -1,0 +1,333 @@
+{
+  "meta": {
+    "at": "2026-12-01T21:21:35.905Z",
+    "base": "http://localhost:3310",
+    "adminLatencyMs": 120,
+    "mockEmailPerMinute": 100000,
+    "machine": "win32 x64, Node v26.1.0",
+    "mode": "next start (production build), in-memory auth store, real SMTP (STARTTLS + login) to a local test SMTP server (400 ms reply; limits none/min, none/day; queue configured 100000/min, 100000/day)",
+    "arrival": "spread over 10 s"
+  },
+  "results": [
+    {
+      "students": 100,
+      "wallSeconds": 37.4,
+      "signupSuccessRate": 1,
+      "duplicateClickHandled": 1,
+      "emailSentRate": 1,
+      "resendHeldByCooldown": 1,
+      "pagesOk": 1,
+      "requests": 1006,
+      "apiErrorRate": 0,
+      "http429": 0,
+      "emailQueueDelay": {
+        "p50": 14783,
+        "p95": 27849,
+        "p99": 28007
+      },
+      "peakServerMemoryMb": 308,
+      "routes": {
+        "GET /login": {
+          "count": 100,
+          "p50": 114,
+          "p95": 162,
+          "p99": 173,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/signup": {
+          "count": 102,
+          "p50": 307,
+          "p95": 1390,
+          "p99": 1454,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/signup (duplicate)": {
+          "count": 198,
+          "p50": 130,
+          "p95": 178,
+          "p99": 300,
+          "errors": 0,
+          "n429": 0
+        },
+        "GET /api/auth/email-status": {
+          "count": 306,
+          "p50": 57,
+          "p95": 163,
+          "p99": 173,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/resend": {
+          "count": 200,
+          "p50": 155,
+          "p95": 240,
+          "p99": 275,
+          "errors": 0,
+          "n429": 0
+        },
+        "GET /garage": {
+          "count": 100,
+          "p50": 82,
+          "p95": 1226,
+          "p99": 1233,
+          "errors": 0,
+          "n429": 0
+        }
+      },
+      "sampleErrors": [],
+      "smtp": {
+        "accepted": 100,
+        "acceptanceRate": 1,
+        "duplicateRecipients": 0,
+        "withLink": 100,
+        "refusedMinute": 0,
+        "refusedDay": 0,
+        "authFailures": 0,
+        "replyP50": 546,
+        "replyP95": 1539
+      }
+    },
+    {
+      "students": 250,
+      "wallSeconds": 95.9,
+      "signupSuccessRate": 1,
+      "duplicateClickHandled": 1,
+      "emailSentRate": 1,
+      "resendHeldByCooldown": 1,
+      "pagesOk": 1,
+      "requests": 3278,
+      "apiErrorRate": 0,
+      "http429": 0,
+      "emailQueueDelay": {
+        "p50": 53426,
+        "p95": 86166,
+        "p99": 86191
+      },
+      "peakServerMemoryMb": 358,
+      "routes": {
+        "GET /login": {
+          "count": 250,
+          "p50": 200,
+          "p95": 1220,
+          "p99": 1485,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/signup": {
+          "count": 250,
+          "p50": 535,
+          "p95": 1827,
+          "p99": 1846,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/signup (duplicate)": {
+          "count": 499,
+          "p50": 287,
+          "p95": 1309,
+          "p99": 1710,
+          "errors": 0,
+          "n429": 0
+        },
+        "GET /api/auth/email-status": {
+          "count": 1529,
+          "p50": 186,
+          "p95": 1391,
+          "p99": 1583,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/resend": {
+          "count": 500,
+          "p50": 402,
+          "p95": 1583,
+          "p99": 1655,
+          "errors": 0,
+          "n429": 0
+        },
+        "GET /garage": {
+          "count": 250,
+          "p50": 160,
+          "p95": 1545,
+          "p99": 1549,
+          "errors": 0,
+          "n429": 0
+        }
+      },
+      "sampleErrors": [],
+      "smtp": {
+        "accepted": 250,
+        "acceptanceRate": 1,
+        "duplicateRecipients": 0,
+        "withLink": 250,
+        "refusedMinute": 0,
+        "refusedDay": 0,
+        "authFailures": 0,
+        "replyP50": 728,
+        "replyP95": 1647
+      }
+    },
+    {
+      "students": 500,
+      "wallSeconds": 195.9,
+      "signupSuccessRate": 1,
+      "duplicateClickHandled": 1,
+      "emailSentRate": 1,
+      "resendHeldByCooldown": 1,
+      "pagesOk": 1,
+      "requests": 8330,
+      "apiErrorRate": 0,
+      "http429": 0,
+      "emailQueueDelay": {
+        "p50": 108568,
+        "p95": 182844,
+        "p99": 182853
+      },
+      "peakServerMemoryMb": 490,
+      "routes": {
+        "GET /login": {
+          "count": 500,
+          "p50": 514,
+          "p95": 2431,
+          "p99": 2442,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/signup": {
+          "count": 516,
+          "p50": 1863,
+          "p95": 2315,
+          "p99": 2346,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/signup (duplicate)": {
+          "count": 966,
+          "p50": 1615,
+          "p95": 2222,
+          "p99": 2237,
+          "errors": 0,
+          "n429": 0
+        },
+        "GET /api/auth/email-status": {
+          "count": 4848,
+          "p50": 350,
+          "p95": 1749,
+          "p99": 1977,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/resend": {
+          "count": 1000,
+          "p50": 1739,
+          "p95": 2098,
+          "p99": 2116,
+          "errors": 0,
+          "n429": 0
+        },
+        "GET /garage": {
+          "count": 500,
+          "p50": 227,
+          "p95": 1460,
+          "p99": 5378,
+          "errors": 0,
+          "n429": 0
+        }
+      },
+      "sampleErrors": [],
+      "smtp": {
+        "accepted": 500,
+        "acceptanceRate": 1,
+        "duplicateRecipients": 0,
+        "withLink": 500,
+        "refusedMinute": 0,
+        "refusedDay": 0,
+        "authFailures": 0,
+        "replyP50": 747,
+        "replyP95": 1827
+      }
+    },
+    {
+      "students": 1000,
+      "wallSeconds": 389,
+      "signupSuccessRate": 1,
+      "duplicateClickHandled": 1,
+      "emailSentRate": 1,
+      "resendHeldByCooldown": 1,
+      "pagesOk": 1,
+      "requests": 21938,
+      "apiErrorRate": 0.007372855853144749,
+      "http429": 0,
+      "emailQueueDelay": {
+        "p50": 214391,
+        "p95": 357305,
+        "p99": 375033
+      },
+      "peakServerMemoryMb": 700,
+      "routes": {
+        "GET /login": {
+          "count": 1000,
+          "p50": 2098,
+          "p95": 4355,
+          "p99": 4366,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/signup": {
+          "count": 1000,
+          "p50": 2153,
+          "p95": 3643,
+          "p99": 3661,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/signup (duplicate)": {
+          "count": 1901,
+          "p50": 2218,
+          "p95": 4104,
+          "p99": 4118,
+          "errors": 0,
+          "n429": 0
+        },
+        "GET /api/auth/email-status": {
+          "count": 15037,
+          "p50": 2087,
+          "p95": 2591,
+          "p99": 3900,
+          "errors": 147,
+          "n429": 0
+        },
+        "POST /api/auth/resend": {
+          "count": 2000,
+          "p50": 2074,
+          "p95": 3445,
+          "p99": 3721,
+          "errors": 0,
+          "n429": 0
+        },
+        "GET /garage": {
+          "count": 1000,
+          "p50": 220,
+          "p95": 1384,
+          "p99": 6205,
+          "errors": 0,
+          "n429": 0
+        }
+      },
+      "sampleErrors": [],
+      "smtp": {
+        "accepted": 1000,
+        "acceptanceRate": 1,
+        "duplicateRecipients": 0,
+        "withLink": 1000,
+        "refusedMinute": 0,
+        "refusedDay": 0,
+        "authFailures": 0,
+        "replyP50": 1200,
+        "replyP95": 1851
+      }
+    }
+  ]
+}

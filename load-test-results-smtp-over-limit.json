@@ -1,0 +1,93 @@
+{
+  "meta": {
+    "at": "2026-12-01T21:43:53.788Z",
+    "base": "http://localhost:3310",
+    "adminLatencyMs": 120,
+    "mockEmailPerMinute": 100000,
+    "machine": "win32 x64, Node v26.1.0",
+    "mode": "next start (production build), in-memory auth store, real SMTP (STARTTLS + login) to a local test SMTP server (400 ms reply; limits 600/min, 450/day; queue configured 600/min, 1000/day)",
+    "arrival": "spread over 10 s"
+  },
+  "results": [
+    {
+      "students": 1000,
+      "wallSeconds": 449.5,
+      "signupSuccessRate": 1,
+      "duplicateClickHandled": 1,
+      "emailSentRate": 0.45,
+      "resendHeldByCooldown": 1,
+      "pagesOk": 1,
+      "requests": 27749,
+      "apiErrorRate": 0.002563206338110218,
+      "http429": 0,
+      "emailQueueDelay": {
+        "p50": 124967,
+        "p95": 193324,
+        "p99": 194606
+      },
+      "peakServerMemoryMb": 584,
+      "routes": {
+        "GET /login": {
+          "count": 1000,
+          "p50": 2728,
+          "p95": 5781,
+          "p99": 6662,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/signup": {
+          "count": 1007,
+          "p50": 2606,
+          "p95": 4673,
+          "p99": 5932,
+          "errors": 0,
+          "n429": 0
+        },
+        "POST /api/auth/signup (duplicate)": {
+          "count": 1700,
+          "p50": 2290,
+          "p95": 6002,
+          "p99": 6036,
+          "errors": 0,
+          "n429": 0
+        },
+        "GET /api/auth/email-status": {
+          "count": 21042,
+          "p50": 396,
+          "p95": 2254,
+          "p99": 2488,
+          "errors": 66,
+          "n429": 0
+        },
+        "POST /api/auth/resend": {
+          "count": 2000,
+          "p50": 2309,
+          "p95": 3902,
+          "p99": 5978,
+          "errors": 0,
+          "n429": 0
+        },
+        "GET /garage": {
+          "count": 1000,
+          "p50": 485,
+          "p95": 2019,
+          "p99": 2063,
+          "errors": 0,
+          "n429": 0
+        }
+      },
+      "sampleErrors": [],
+      "smtp": {
+        "accepted": 450,
+        "acceptanceRate": 0.45,
+        "duplicateRecipients": 0,
+        "withLink": 450,
+        "refusedMinute": 0,
+        "refusedDay": 84,
+        "authFailures": 0,
+        "replyP50": 1180,
+        "replyP95": 2232
+      }
+    }
+  ]
+}
