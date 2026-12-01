@@ -1,5 +1,6 @@
 "use client";
 import { AuthLinkErrors } from "./AuthLinkErrors";
+import { ConnectionBanner } from "./ConnectionBanner";
 import Image from "next/image";
 import Link from "next/link";
 import mark from "@/assets/brand/beast-feast-mark.webp";
@@ -139,6 +140,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-screen">
       <AuthLinkErrors />
+      <ConnectionBanner />
       {/* tap outside the open mobile drawer to close it */}
       {mobileOpen && <div className="fixed inset-0 z-30 bg-[rgba(20,26,22,.55)] md:hidden" onClick={() => setMobileOpen(false)} aria-hidden />}
       {/* sidebar */}

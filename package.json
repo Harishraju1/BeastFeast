@@ -28,7 +28,8 @@
     "xp:audit": "tsx scripts/xp-duplicate-audit.ts",
     "accounts:bulk": "tsx scripts/bulk-accounts.ts",
     "sim:bench": "tsx scripts/sim-benchmark.ts",
-    "sim:coverage": "tsx scripts/sim-coverage.ts"
+    "sim:coverage": "tsx scripts/sim-coverage.ts",
+    "load:event": "tsx scripts/event-load-test.ts"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -40,6 +41,7 @@
     "lucide-react": "^1.73.0",
     "motion": "^14.14.0",
     "next": "16.4.6",
+    "nodemailer": "^10.6.2",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "sharp": "0.35.5",
@@ -48,8 +50,10 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^24.19.2",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/three": "^0.187.0",

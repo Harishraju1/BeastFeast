@@ -1,8 +1,36 @@
 # DEVELOPMENT STATUS — BEAST FEAST
 
-Last updated: 2026-11-27 (component management, light canvas with function-coloured wires, functional models + self-test for every supported part, live 3D, coverage dashboard)
+Last updated: 2026-12-02 (workshop capacity: server sign-up + email queue, EVENT CAPACITY & PLATFORM HEALTH, resilient browser client, load tests)
 
 ## Completed modules
+
+> **2026-12-02, workshop capacity (≈1,000 students)** — details: DEPLOYMENT_CHECKLIST.md (Option B), LOAD_TEST_RESULTS-*.md:
+> - **Root cause of the workshop failure:** every sign-up asked Supabase Auth's built-in mailer for a confirmation
+>   email, and that mailer allows **2 emails per hour for the whole project** (and only to team members). Sign-ups
+>   also went from each browser straight to Supabase Auth, whose per-IP limits treat a campus Wi-Fi as one client.
+> - **Server sign-up** (`/api/auth/signup`, `resend`, `password-reset`, `email-status`; `src/lib/auth/serverAuth.ts`):
+>   per-account limits (60 s cooldown, 5 emails and 5 attempts per hour per address, keyed by an email hash), a
+>   10,000/hour per-IP backstop, idempotent request ids (double clicks, retries and refreshes get the same answer),
+>   one active email per address, confirmed accounts never get another email. Accounts are created unconfirmed by the
+>   Auth admin API and are confirmed only when the student opens the link (`/auth/confirm`, redeemed on a button press).
+> - **Persistent email outbox** (`email_outbox`, `src/lib/email/*`): Brevo / SMTP (Gmail) / Resend / mock providers,
+>   per-provider minute and day quotas, failover when a provider is out of quota, retries with exponential backoff
+>   and jitter, SKIP LOCKED claiming (no double sends across instances), coalesced queue runs, and the email's
+>   delivery status shown on the sign-up page. Falls back to the old direct sign-up when the server settings are absent.
+> - **Browser resilience** (`src/lib/net/resilientFetch.ts`): 20 s timeouts, retries for reads only, a circuit breaker
+>   with a "connection interrupted" banner, and anonymous latency/429 counts sent every 5 minutes.
+> - **Admin → EVENT CAPACITY & PLATFORM HEALTH** (`EventCapacity.tsx`, `admin_monitoring_event_capacity()`): students,
+>   registrations, failures, pending verifications, logins, email queue/backlog/delay/errors, API requests, p50/95/99,
+>   429s, database health, simulator sessions/fps/errors/memory, project saves. Measured values only.
+> - **Simulator:** already runs entirely in the browser (no per-frame traffic); it now sends one heartbeat a minute.
+>   `npm run sim:bench`: one 50 ms UI frame of the circuit bench costs 2.0 ms; validation 0.6–0.8 ms.
+> - **Migration 0019** (additive) also raises the signed-out per-IP allowance in `rl_hit` to 20,000/hour.
+>   **Not yet applied to production** (the push needs the owner's approval); a dry run shows only 0019 pending.
+> - **Tests:** 89 new (queue, sign-up logic, resilient fetch, and migration 0019 run in real PostgreSQL via PGlite);
+>   full suite 1,378 passing. **Load test** (`npm run load:event`, isolated: in-memory store + mock email, production
+>   build on this PC): 100 / 250 / 500 / 750 / 1,000 students all reached 100 % sign-up and 100 % email sent. Arrivals
+>   spread over 10 s: 0 errors, 0 HTTP 429, sign-up p95 4.1 s at 1,000 on one local process. All 1,000 in the same
+>   instant: 1–6 % TCP connection refusals from the single local server, no 5xx, every student still signed up.
 
 > **2026-11-27 (later), component management + functional simulation for every supported part:**
 > - **Circuit Studio editing:** selection toolbar (move, rotate ±90°, duplicate, delete, properties); Shift+click and

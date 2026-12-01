@@ -343,7 +343,12 @@ export interface Backend {
   /** Emails a password-reset link (cloud mode). Never reveals whether the email is registered. */
   requestPasswordReset(email: string): Promise<void>;
   /** Sends the sign-up confirmation email again (cloud mode). */
-  resendConfirmation(email: string): Promise<void>;
+  /** Resolves with the email request id when the server queued one (its delivery status can then be shown). */
+  resendConfirmation(email: string): Promise<{ requestId?: string } | void>;
+  /** One simulator heartbeat (about once a minute) for the admin health report. Cloud mode only. */
+  simHeartbeat?(p: { id: string; mode: string; ended: boolean; fpsAvg: number | null; fpsMin: number | null; errors: number; heapMb: number | null }): Promise<void>;
+  /** Redeem a one-time link from an email (sign-up confirmation, resent confirmation or password reset). */
+  verifyEmailLink?(tokenHash: string, type: "signup" | "magiclink" | "recovery"): Promise<void>;
   /** Starts "Sign in with Google" (cloud mode, only when the provider is enabled); redirects the page. */
   signInWithGoogle(next: string): Promise<void>;
   /** Sets a new password for the signed-in (or link-verified) user. */

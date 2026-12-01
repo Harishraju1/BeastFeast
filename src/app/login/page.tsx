@@ -7,6 +7,8 @@ import { Suspense, useEffect, useRef, useState, useMemo } from "react";
 import { Camera, CheckCircle2, X } from "lucide-react";
 import { useApp } from "@/lib/store/app";
 import { BACKEND_MODE, getBackend } from "@/lib/data";
+import { EmailPendingError, fetchEmailStatus } from "@/lib/auth/clientAuthApi";
+import type { EmailStatusBody } from "@/lib/auth/serverAuth";
 import { Button } from "@/components/ui";
 import { CAMPUS_PLACEHOLDER, COUNTRY_CODE, NIAT_ID_EXAMPLE, NIAT_ID_FORMAT, avatarFileError, campusError, normalizeCampus, mobileError, niatIdError, normalizeNiatId, passwordError, toE164India } from "@/lib/validation";
 
@@ -86,6 +88,28 @@ function LoginInner() {
     return () => clearTimeout(t);
   }, [resendWait, signinWait]);
   const googleOn = BACKEND_MODE === "supabase" && process.env.NEXT_PUBLIC_AUTH_GOOGLE === "1";
+  // live delivery status of the confirmation email queued by the server (queued → sending → sent / failed)
+  const [emailReq, setEmailReq] = useState<string | null>(null);
+  const [emailState, setEmailState] = useState<EmailStatusBody | null>(null);
+  useEffect(() => {
+    if (!emailReq) return;
+    let stop = false;
+    let n = 0;
+    const tick = async () => {
+      if (stop) return;
+      const s = await fetchEmailStatus(emailReq);
+      if (stop) return;
+      if (s) setEmailState(s);
+      n++;
+      // poll from every 3 s, slowing to every 15 s (about 6 minutes in all), until the email is sent or has failed
+      if (s && (s.status === "sent" || s.status === "failed" || s.status === "cancelled" || s.status === "unknown")) return;
+      if (n < 30) setTimeout(() => void tick(), Math.min(15_000, 3000 * 1.25 ** n));
+    };
+    void tick();
+    return () => {
+      stop = true;
+    };
+  }, [emailReq]);
 
   // links coming back from emails / Google: confirmed, expired or already used
   // (errors that arrive in the URL hash are moved into ?link_error= by <AuthLinkErrors /> in the app shell)
@@ -106,8 +130,12 @@ function LoginInner() {
     if (!email || resendWait > 0) return;
     setErr(null);
     try {
-      await (await getBackend()).resendConfirmation(email);
+      const r = await (await getBackend()).resendConfirmation(email);
       setInfo(`A new confirmation link is on its way to ${email}. Open it in this browser; check your spam folder too.`);
+      if (r && r.requestId) {
+        setEmailState(null);
+        setEmailReq(r.requestId);
+      }
       setResendWait(60);
     } catch (x) {
       setErr((x as Error).message);
@@ -192,7 +220,11 @@ function LoginInner() {
     } catch (x) {
       const msg = (x as Error).message;
       if (/check your email/i.test(msg)) {
-        setInfo("Account created. Check your email to confirm it, then sign in. You can add a profile picture from your profile.");
+        if (x instanceof EmailPendingError && x.requestId) {
+          setEmailState(null);
+          setEmailReq(x.requestId);
+        }
+        setInfo(`${x instanceof EmailPendingError && /on its way/.test(msg) ? "This email already has an account waiting for confirmation — we've sent its confirmation link." : "Account created."} Check your email to confirm it, then sign in. You can add a profile picture from your profile.`);
         setMode("in");
         setResendFor(f.email.trim());
         setResendWait(60);
@@ -309,6 +341,11 @@ function LoginInner() {
           </button>
         )}
         {info && <div role="status" className="rounded border border-[#2f7a46]/40 bg-[#2f7a46]/10 px-3 py-2 text-sm text-[#215c34]">{info}</div>}
+        {emailReq && emailState && mode !== "forgot" && (
+          <p role="status" aria-live="polite" data-testid="email-status" className={`text-xs ${emailState.status === "failed" || emailState.status === "cancelled" ? "text-accent-ink" : "text-muted"}`}>
+            Confirmation email: <strong>{emailState.status === "sent" ? "sent" : emailState.status === "queued" ? "queued" : emailState.status === "sending" ? "sending" : emailState.status === "failed" ? "not delivered" : emailState.status}</strong> — {emailState.message}
+          </p>
+        )}
         <Button variant="primary" size="lg" className="w-full" disabled={busy || (mode === "forgot" && sent && cooldown > 0) || (mode === "in" && signinWait > 0)}>
           {busy
             ? mode === "in" ? "Signing in…" : mode === "forgot" ? "Sending…" : "Creating account…"

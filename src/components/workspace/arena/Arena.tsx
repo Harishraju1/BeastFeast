@@ -23,6 +23,7 @@ import { Badge, Button, Tabs } from "@/components/ui";
 import { isTypingTarget } from "@/lib/keyboard";
 import { THEME } from "@/lib/theme";
 import { checkOwnCode } from "@/lib/code/ownCode";
+import { useSimTelemetry } from "./useSimTelemetry";
 
 type Cam = "robot" | "free" | "top" | "side";
 type RunState = "idle" | "running" | "paused" | "finished" | "error";
@@ -109,6 +110,7 @@ export default function Arena({ project }: { project: Project }) {
   const [speedX, setSpeedX] = useState(1);
   const [cam, setCam] = useState<Cam>("robot");
   const [run, setRun] = useState<RunState>("idle");
+  useSimTelemetry(run, mode);
   const [err, setErr] = useState<string | null>(null);
   const [vm, setVm] = useState<ViewModel | null>(null);
   const [motorTest, setMotorTest] = useState<Record<string, number> | null>(null);

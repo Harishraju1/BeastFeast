@@ -51,6 +51,16 @@ function check<T>(res: { data: T; error: { message: string } | null }): T {
 }
 
 import { EMAIL_LIMIT_REACHED, SIGNIN_NETWORK_LIMIT, TEMPORARILY_UNAVAILABLE, emailRecentlySent } from "@/lib/messages";
+import { EmailPendingError, authApi, forgetRequestId, stickyRequestId } from "@/lib/auth/clientAuthApi";
+import { instrumentedFetch, setMetricsSink } from "@/lib/net/resilientFetch";
+
+/** true when this deployment answers the server sign-up routes (checked once per page load) */
+let serverAuthProbe: Promise<boolean> | null = null;
+function serverAuthAvailable(): Promise<boolean> {
+  return (serverAuthProbe ??= fetch("/api/auth/email-status?id=00000000-0000-4000-8000-000000000000", { cache: "no-store" })
+    .then((r) => r.status !== 501 && r.status !== 404)
+    .catch(() => false));
+}
 export { EMAIL_LIMIT_REACHED, TEMPORARILY_UNAVAILABLE };
 
 /**
@@ -127,8 +137,11 @@ export class SupabaseBackend implements Backend {
     // Session lives in cookies (not localStorage) so the server can verify who is signed in — the /admin
     // layout checks the user's role on the server before rendering anything.
     // Outside a browser (tests, scripts, pre-rendering) there are no cookies: use a session-less client.
-    this.sb = typeof window === "undefined" ? createClient(url, anonKey, { auth: { persistSession: false } }) : createBrowserClient(url, anonKey);
+    // In the browser every Supabase request goes through instrumentedFetch: a timeout, safe retries of reads,
+    // a circuit breaker during outages, and anonymous latency/error counts for the admin health report.
+    this.sb = typeof window === "undefined" ? createClient(url, anonKey, { auth: { persistSession: false } }) : createBrowserClient(url, anonKey, { global: { fetch: instrumentedFetch } });
     if (typeof window !== "undefined") {
+      setMetricsSink(this.url, this.anonKey, async () => (await this.sb.auth.getSession()).data.session?.access_token ?? null);
       // a password-reset link that lands anywhere other than /reset-password still ends up on the reset form
       this.sb.auth.onAuthStateChange((event) => {
         if (event === "PASSWORD_RECOVERY" && window.location.pathname !== "/reset-password") window.location.assign("/reset-password");
@@ -148,6 +161,26 @@ export class SupabaseBackend implements Backend {
     return row ? toProfile(row as ProfileRow) : null;
   }
   async signUp(input: SignUpInput) {
+    // Server sign-up first: per-account limits, idempotency and the app's own email queue (see serverAuth.ts).
+    if (typeof window !== "undefined") {
+      const payload = { name: input.name.trim(), email: input.email.trim().toLowerCase(), password: input.password, phone: input.phone, niatId: input.niatId, campus: input.campus.trim() };
+      const requestId = stickyRequestId("signup", payload);
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const r = await authApi("/api/auth/signup", { requestId, ...payload });
+        if (!r) break; // not configured on this deployment: direct sign-up below
+        const b = r.body;
+        if (b.status === "processing") {
+          await new Promise((ok) => setTimeout(ok, 1500));
+          continue;
+        }
+        if (b.status === "verification_queued" || b.status === "pending_verification") {
+          throw new EmailPendingError(b.status === "verification_queued" ? "Check your email to confirm your account, then sign in." : "Check your email to confirm your account — a confirmation link is on its way.", b.requestId ?? null, payload.email);
+        }
+        if (b.field === "requestId" || b.status === "temporary_error") forgetRequestId("signup", payload);
+        throw new Error(b.message || TEMPORARILY_UNAVAILABLE);
+      }
+      if (await serverAuthAvailable()) throw new Error("Sign-up is busy right now. Please try again in a moment — your details are still filled in.");
+    }
     const guard = emailGuard("signup", input.email);
     guard.check();
     const res = await this.sb.auth.signUp({ email: input.email.trim(), password: input.password, options: { emailRedirectTo: authRedirect("/login?confirmed=1"), data: { name: input.name.trim(), phone: input.phone, niat_id: input.niatId, campus: input.campus.trim() } } });
@@ -183,6 +216,11 @@ export class SupabaseBackend implements Backend {
     await this.sb.auth.signOut();
   }
   async requestPasswordReset(email: string) {
+    const r = typeof window !== "undefined" ? await authApi("/api/auth/password-reset", { email: email.trim().toLowerCase() }) : null;
+    if (r) {
+      if (r.http === 202 || r.body.status === "reset_queued") return;
+      throw new Error(r.body.message || TEMPORARILY_UNAVAILABLE);
+    }
     const guard = emailGuard("reset", email);
     guard.check();
     const redirectTo = `${window.location.origin}/reset-password`;
@@ -193,7 +231,12 @@ export class SupabaseBackend implements Backend {
     if (/invalid.*email|validate email/i.test(error.message)) throw new Error("Enter a valid email address.");
     throw new Error(friendlyError(error.message));
   }
-  async resendConfirmation(email: string) {
+  async resendConfirmation(email: string): Promise<{ requestId?: string } | void> {
+    const r = typeof window !== "undefined" ? await authApi("/api/auth/resend", { email: email.trim().toLowerCase(), requestId: crypto.randomUUID() }) : null;
+    if (r) {
+      if (r.http === 202) return { requestId: r.body.requestId };
+      throw new Error(r.body.message || TEMPORARILY_UNAVAILABLE);
+    }
     const guard = emailGuard("signup", email);
     guard.check();
     const { error } = await this.sb.auth.resend({ type: "signup", email: email.trim(), options: { emailRedirectTo: authRedirect("/login?confirmed=1") } });
@@ -201,6 +244,17 @@ export class SupabaseBackend implements Backend {
     if (/over_email_send_rate_limit|email rate limit/i.test(error.message)) throw new Error(EMAIL_LIMIT_REACHED);
     if (/rate limit|security purposes|only request this/i.test(error.message)) throw new Error("A confirmation email was sent recently. Please wait a minute before asking for another.");
     if (/already confirmed|already registered/i.test(error.message)) throw new Error("This email is already confirmed — you can sign in.");
+    throw new Error(friendlyError(error.message));
+  }
+  async simHeartbeat(p: { id: string; mode: string; ended: boolean; fpsAvg: number | null; fpsMin: number | null; errors: number; heapMb: number | null }) {
+    if (!(await this.sb.auth.getSession()).data.session) return; // signed-out visitors are not counted
+    await this.sb.rpc("sim_heartbeat", { p_id: p.id, p_mode: p.mode, p_fps_avg: p.fpsAvg, p_fps_min: p.fpsMin, p_errors: p.errors, p_heap_mb: p.heapMb, p_ended: p.ended });
+  }
+  async verifyEmailLink(tokenHash: string, type: "signup" | "magiclink" | "recovery") {
+    const { error } = await this.sb.auth.verifyOtp({ token_hash: tokenHash, type });
+    void this.sb.rpc("record_verify_event", { p_ok: !error, p_detail: error ? error.message.slice(0, 80) : type }).then(() => {}, () => {});
+    if (!error) return;
+    if (/expired|invalid|not found|already/i.test(error.message)) throw new Error("This link has expired or was already used. Request a new one from the sign-in page.");
     throw new Error(friendlyError(error.message));
   }
   async signInWithGoogle(next: string) {
