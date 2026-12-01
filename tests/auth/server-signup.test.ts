@@ -135,7 +135,7 @@ describe("server sign-up", () => {
     const ok = await handleResend(m, m, { email: s.email }, CTX);
     expect(ok.http).toBe(202);
     expect(m.jobs).toHaveLength(2);
-    expect(m.jobs[1].link).toContain("type=magiclink");
+    expect(m.jobs[1].link).toContain("type=signup"); // keeps the password (a magic link would discard it)
   });
 
   it("resend for an address with no account says so without sending anything", async () => {

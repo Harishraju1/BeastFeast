@@ -13,6 +13,10 @@ Last updated: 2026-12-02 (workshop capacity: server sign-up + email queue, EVENT
 >   10,000/hour per-IP backstop, idempotent request ids (double clicks, retries and refreshes get the same answer),
 >   one active email per address, confirmed accounts never get another email. Accounts are created unconfirmed by the
 >   Auth admin API and are confirmed only when the student opens the link (`/auth/confirm`, redeemed on a button press).
+> - **Live Auth check** (`npm run auth:link-smoke`, 12/12 on 2026-12-02, throwaway accounts removed): admin
+>   `generateLink` creates unconfirmed accounts, links are one-time, and "resend" re-issues a *sign-up* link with no
+>   password so the student's password survives. (Redeeming a *magic link* for an unconfirmed account makes Auth
+>   discard the password — found by this check and avoided.)
 > - **Persistent email outbox** (`email_outbox`, `src/lib/email/*`): Brevo / SMTP (Gmail) / Resend / mock providers,
 >   per-provider minute and day quotas, failover when a provider is out of quota, retries with exponential backoff
 >   and jitter, SKIP LOCKED claiming (no double sends across instances), coalesced queue runs, and the email's

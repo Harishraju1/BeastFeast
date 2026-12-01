@@ -24,8 +24,11 @@ export interface AuthAdmin {
   niatTaken(niatId: string): Promise<boolean>;
   /** creates the unconfirmed user and returns a signup token; sends nothing */
   createUnconfirmed(input: { email: string; password: string; data: Record<string, string> }): Promise<AdminResult>;
-  /** a fresh one-time token for an existing user; sends nothing */
-  link(type: "magiclink" | "recovery", email: string): Promise<AdminResult>;
+  /**
+   * A fresh one-time token for an existing user; sends nothing. "signup" re-issues the confirmation for an
+   * unconfirmed account and keeps its password (a magic link would make Auth discard the password on use).
+   */
+  link(type: "signup" | "recovery", email: string): Promise<AdminResult>;
 }
 
 export type EmailKindDb = "verify" | "recovery";
@@ -137,10 +140,10 @@ async function queueConfirmation(admin: AuthAdmin, store: AuthStore, email: stri
     if (cd.activeRequest) return res(202, { status: "pending_verification", requestId: cd.activeRequest, message: "Your confirmation email is already on its way. Check your inbox and spam folder." });
     return res(429, { status: "cooldown", retryAfter: cd.retryAfterS, message: `We sent a confirmation email recently. Check your inbox and spam folder, or ask again in ${wait(cd.retryAfterS)}.` });
   }
-  const link = await admin.link("magiclink", email);
+  const link = await admin.link("signup", email);
   if (!link.ok) return res(503, { status: "temporary_error", retryAfter: 30, message: "We couldn't prepare your confirmation email. Please try again in a moment." });
-  const q = await store.enqueue(requestId, link.userId, email, "verify", confirmLink(ctx.siteUrl, link.tokenHash, "magiclink"));
-  return res(202, { status: okStatus, requestId: q.requestId, message: "A new confirmation link is on its way. Open it on this device; check your spam folder too." });
+  const q = await store.enqueue(requestId, link.userId, email, "verify", confirmLink(ctx.siteUrl, link.tokenHash, "signup"));
+  return res(202, { status: okStatus, requestId: q.requestId, message: "A new confirmation link is on its way. Open it on this device; check your spam folder too. Your password is the one you chose when you first signed up." });
 }
 
 export async function handleSignup(admin: AuthAdmin, store: AuthStore, raw: SignupInputRaw, ctx: Ctx): Promise<StoredResult> {

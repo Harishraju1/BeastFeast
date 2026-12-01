@@ -44,7 +44,7 @@ export class MemoryAuth implements AuthAdmin, AuthStore, OutboxStore {
     this.users.set(key, u);
     return { ok: true, userId: u.id, tokenHash: u.token! };
   }
-  async link(_type: "magiclink" | "recovery", email: string): Promise<AdminResult> {
+  async link(_type: "signup" | "recovery", email: string): Promise<AdminResult> {
     await this.lag();
     const u = this.users.get(email.trim().toLowerCase());
     if (!u) return { ok: false, code: "not_found" };

@@ -29,7 +29,8 @@
     "accounts:bulk": "tsx scripts/bulk-accounts.ts",
     "sim:bench": "tsx scripts/sim-benchmark.ts",
     "sim:coverage": "tsx scripts/sim-coverage.ts",
-    "load:event": "tsx scripts/event-load-test.ts"
+    "load:event": "tsx scripts/event-load-test.ts",
+    "auth:link-smoke": "tsx scripts/auth-link-smoke.ts"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",

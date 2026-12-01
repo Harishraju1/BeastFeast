@@ -3,7 +3,7 @@
  * links WITHOUT sending email) and the 0019 database functions (limits, idempotency, outbox, events).
  * Server-only: uses the secret key, which must never reach a browser.
  */
-import { type SupabaseClient, createClient } from "@supabase/supabase-js";
+import { type GenerateLinkParams, type SupabaseClient, createClient } from "@supabase/supabase-js";
 import type { AdminResult, AuthAdmin, AuthEventKind, AuthStore, EmailKindDb, EmailStatusRow, StoredResult } from "@/lib/auth/serverAuth";
 import type { FinishInput, OutboxJob, OutboxStore } from "@/lib/email/queue";
 
@@ -58,9 +58,11 @@ export class SupabaseAuthDeps implements AuthAdmin, AuthStore, OutboxStore {
       return { ok: false, code: "temporary" };
     }
   }
-  async link(type: "magiclink" | "recovery", email: string): Promise<AdminResult> {
+  async link(type: "signup" | "recovery", email: string): Promise<AdminResult> {
     try {
-      const { data, error } = await this.sb.auth.admin.generateLink({ type, email });
+      // "signup" without a password re-issues the confirmation and keeps the password the student chose
+      // (verified live by scripts/auth-link-smoke.ts); the SDK types insist on a password, so cast.
+      const { data, error } = await this.sb.auth.admin.generateLink({ type, email } as GenerateLinkParams);
       if (error || !data?.user || !data.properties?.hashed_token) return adminError(error);
       return { ok: true, userId: data.user.id, tokenHash: data.properties.hashed_token };
     } catch {
