@@ -1,8 +1,22 @@
 # DEVELOPMENT STATUS — BEAST FEAST
 
-Last updated: 2026-12-02 (workshop capacity: server sign-up + email queue, EVENT CAPACITY & PLATFORM HEALTH, resilient browser client, load tests)
+Last updated: 2026-12-02 (own SMTP server for all email, SMTP EMAIL MONITORING, migration 0020)
 
 ## Completed modules
+
+> **2026-12-02, own SMTP server (Gmail) instead of Supabase's mailer** — details: DEPLOYMENT_CHECKLIST.md (steps 1–2):
+> - Email goes only through our SMTP server (`smtp.gmail.com:465`, implicit TLS, app password); Resend/Brevo removed.
+>   Credentials are server-only (`.env.local`, Vercel env, Supabase Auth settings), never in code or the browser.
+> - `npm run smtp:configure-supabase -- --apply` sets Supabase's native Custom SMTP, branded templates (Supabase's
+>   own `{{ .ConfirmationURL }}`), 200 emails/hour and higher per-IP limits — **needs SUPABASE_ACCESS_TOKEN; not yet run.**
+> - Queue: SMTP errors classified (connection / auth / quota / rejected / temporary); outages, bad login and quota do
+>   not use up attempts; a run stops at the first outage; old jobs get a fresh link; confirmed accounts are skipped;
+>   cleanup after 48 h. Resend now answers the same for every address. Branded email with the agreed wording.
+> - Admin → **SMTP EMAIL MONITORING** (`admin_smtp_monitoring`, migration 0020, applied 2026-12-02): connection/login
+>   test, accepted vs failed vs rejected (never "delivered"), pending, retry scheduled, latency, backlog, last results.
+> - Verified live: Gmail login over TLS; one real email accepted (250) with a genuine link that confirmed a throwaway
+>   account, single use, password sign-in after (`scripts/smtp-e2e.ts`, account deleted). Capacity: personal Gmail
+>   ≈ 500/day, app set to 450/day and 20/min — 1,000 confirmations in one day do not fit one Gmail account.
 
 > **2026-12-02, workshop capacity (≈1,000 students)** — details: DEPLOYMENT_CHECKLIST.md (Option B), LOAD_TEST_RESULTS-*.md:
 > - **Root cause of the workshop failure:** every sign-up asked Supabase Auth's built-in mailer for a confirmation

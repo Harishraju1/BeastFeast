@@ -35,6 +35,7 @@ beforeAll(async () => {
   db = new PGlite();
   await db.exec(STUBS);
   await db.exec(readFileSync(path.resolve(__dirname, "../../supabase/migrations/0019_event_capacity.sql"), "utf8"));
+  await db.exec(readFileSync(path.resolve(__dirname, "../../supabase/migrations/0020_smtp_monitoring.sql"), "utf8"));
 }, 60_000);
 afterAll(async () => {
   await db?.close();
@@ -180,5 +181,81 @@ describe("migration 0019 in PostgreSQL", () => {
 
   it("retention cleanup runs", async () => {
     await q("select public.event_capacity_cleanup()");
+  });
+});
+
+describe("migration 0020 (SMTP details and monitoring) in PostgreSQL", () => {
+  const claimOne = async (email: string) => {
+    const r = uuid();
+    await q("select public.email_enqueue($1, null, $2, 'verify', 'LINK')", [r, email]);
+    await q("update public.email_outbox set next_attempt_at = now() - interval '1 second' where status = 'queued'");
+    const jobs = await q<{ id: string; email: string }>("select * from public.email_claim(50)");
+    return { r, job: jobs.find((j) => j.email === email)! };
+  };
+
+  it("records the SMTP reply, latency and that the server only ACCEPTED it", async () => {
+    const { job } = await claimOne("eve@campus.test");
+    expect((await one<{ s: string }>("select public.email_finish($1, true, 'smtp', '<m@gmail>', null, null, 812, '250 2.0.0 OK', null) s", [job.id])).s).toBe("sent");
+    expect(await one("select status, smtp_ms, smtp_response, link from public.email_outbox where id = $1", [job.id])).toMatchObject({ status: "sent", smtp_ms: 812, smtp_response: "250 2.0.0 OK", link: null });
+  });
+
+  it("an SMTP outage, bad login or quota does not use up the job's attempts, even past the limit", async () => {
+    const { job } = await claimOne("fay@campus.test");
+    await q("update public.email_outbox set attempts = max_attempts where id = $1", [job.id]);
+    for (const cat of ["connection", "auth", "quota"]) {
+      expect((await one<{ s: string }>("select public.email_finish($1, false, 'smtp', null, 'SMTP down', 300, null, null, $2) s", [job.id, cat])).s).toBe("queued");
+    }
+    const row = await one<{ attempts: number; max_attempts: number; fail_category: string }>("select attempts, max_attempts, fail_category from public.email_outbox where id = $1", [job.id]);
+    expect(row.attempts).toBeLessThan(row.max_attempts);
+    expect(row.fail_category).toBe("quota");
+    // a message-specific temporary failure on the last attempt still ends in the dead letter state
+    await q("update public.email_outbox set status = 'sending', attempts = max_attempts where id = $1", [job.id]);
+    expect((await one<{ s: string }>("select public.email_finish($1, false, 'smtp', null, '451 try later', 60, null, null, 'temporary') s", [job.id])).s).toBe("failed");
+  });
+
+  it("'skipped' cancels a job that is no longer needed and removes its link", async () => {
+    const { job } = await claimOne("gus@campus.test");
+    expect((await one<{ s: string }>("select public.email_finish($1, false, null, null, 'already confirmed', null, null, null, 'skipped') s", [job.id])).s).toBe("cancelled");
+    expect(await one("select status, link from public.email_outbox where id = $1", [job.id])).toMatchObject({ status: "cancelled", link: null });
+  });
+
+  it("old 6-argument calls still work", async () => {
+    const { job } = await claimOne("hal@campus.test");
+    expect((await one<{ s: string }>("select public.email_finish($1, false, 'smtp', null, 'SMTP 550 5.1.1: no such user', null) s", [job.id])).s).toBe("failed");
+  });
+
+  it("SMTP EMAIL MONITORING report: admins only, masked recipients, no links", async () => {
+    await q("insert into public.smtp_checks (ok, stage, ms, detail) values (false, 'auth', 900, 'SMTP login failed (535)')");
+    await q("insert into public.smtp_checks (at, ok, stage, ms, detail) values (now() + interval '1 second', true, 'ok', 700, 'login accepted')");
+    await db.exec("select set_config('test.admin', '', false)");
+    await expect(q("select public.admin_smtp_monitoring(24)")).rejects.toThrow(/Administrator access required/);
+    await db.exec("select set_config('test.admin', '1', false)");
+    const r = (await one<{ r: Record<string, unknown> }>("select public.admin_smtp_monitoring(24) r")).r;
+    for (const k of ["last_check", "accepted", "pending", "retry_scheduled", "failed", "rejected", "retries", "backlog", "latency_ms", "last_success", "last_failure", "recent_errors", "errors_by_category"]) expect(r).toHaveProperty(k);
+    expect(Number(r.accepted)).toBeGreaterThanOrEqual(1);
+    expect(r.last_check).toMatchObject({ ok: true, stage: "ok" });
+    expect(r.last_success).toMatchObject({ response: "250 2.0.0 OK", ms: 812 });
+    const text = JSON.stringify(r);
+    expect(text).not.toContain("LINK");
+    expect(text).not.toContain("fay@campus.test");
+    expect(text).toContain("f…@campus.test");
+    await db.exec("select set_config('test.admin', '', false)");
+  });
+
+  it("the public roles cannot read the queue or the SMTP checks", async () => {
+    const grants = await q<{ grantee: string }>("select grantee from information_schema.role_table_grants where table_name in ('email_outbox', 'smtp_checks') and grantee in ('anon', 'authenticated')");
+    expect(grants).toHaveLength(0);
+    const fin = await q<{ grantee: string }>("select grantee from information_schema.routine_privileges where routine_name = 'email_finish' and grantee in ('anon', 'authenticated', 'PUBLIC')");
+    expect(fin).toHaveLength(0);
+  });
+
+  it("cleanup cancels jobs nobody could send in 48 hours (not 24)", async () => {
+    const { r } = await claimOne("ivy@campus.test");
+    await q("update public.email_outbox set status = 'queued', created_at = now() - interval '30 hours' where request_id = $1", [r]);
+    await q("select public.event_capacity_cleanup()");
+    expect(await one("select status from public.email_outbox where request_id = $1", [r])).toMatchObject({ status: "queued" });
+    await q("update public.email_outbox set created_at = now() - interval '49 hours' where request_id = $1", [r]);
+    await q("select public.event_capacity_cleanup()");
+    expect(await one("select status, link from public.email_outbox where request_id = $1", [r])).toMatchObject({ status: "cancelled", link: null });
   });
 });

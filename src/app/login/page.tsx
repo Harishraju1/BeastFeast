@@ -131,7 +131,7 @@ function LoginInner() {
     setErr(null);
     try {
       const r = await (await getBackend()).resendConfirmation(email);
-      setInfo(`A new confirmation link is on its way to ${email}. Open it in this browser; check your spam folder too.`);
+      setInfo(`If ${email} has an account waiting for confirmation, a new link is on its way — allow a few minutes and check your spam folder. Already confirmed? Just sign in.`);
       if (r && r.requestId) {
         setEmailState(null);
         setEmailReq(r.requestId);
@@ -343,7 +343,7 @@ function LoginInner() {
         {info && <div role="status" className="rounded border border-[#2f7a46]/40 bg-[#2f7a46]/10 px-3 py-2 text-sm text-[#215c34]">{info}</div>}
         {emailReq && emailState && mode !== "forgot" && (
           <p role="status" aria-live="polite" data-testid="email-status" className={`text-xs ${emailState.status === "failed" || emailState.status === "cancelled" ? "text-accent-ink" : "text-muted"}`}>
-            Confirmation email: <strong>{emailState.status === "sent" ? "sent" : emailState.status === "queued" ? "queued" : emailState.status === "sending" ? "sending" : emailState.status === "failed" ? "not delivered" : emailState.status}</strong> — {emailState.message}
+            Confirmation email: <strong>{emailState.status === "sent" ? "accepted by mail server" :emailState.status === "queued" ? "queued" : emailState.status === "sending" ? "sending" : emailState.status === "failed" ? "not delivered" : emailState.status}</strong> — {emailState.message}
           </p>
         )}
         <Button variant="primary" size="lg" className="w-full" disabled={busy || (mode === "forgot" && sent && cooldown > 0) || (mode === "in" && signinWait > 0)}>

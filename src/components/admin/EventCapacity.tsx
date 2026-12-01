@@ -119,10 +119,10 @@ export function EventCapacity() {
         {!cfg ? <p className="text-sm text-muted">Server configuration unavailable.</p> : (
           <div className="space-y-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
-              Mode: {cfg.mode === "supabase" ? <Badge tone="ok">server queue</Badge> : cfg.mode === "memory" ? <Badge tone="warn">load-test (memory)</Badge> : <Badge tone="bad">not configured — Supabase mailer (2 / hour)</Badge>}
+              Mode: {cfg.mode === "supabase" ? <Badge tone="ok">server queue</Badge> : cfg.mode === "memory" ? <Badge tone="warn">load-test (memory)</Badge> : <Badge tone="warn">not configured — Supabase Auth sends the emails itself</Badge>}
               {cfg.providers.map((p) => <Badge key={p.name} tone="brand">{p.name}: {n(p.perDay)}/day · {n(p.perMinute)}/min</Badge>)}
             </div>
-            {cfg.missing.length > 0 && <p className="text-xs text-warn">Missing server settings: {cfg.missing.join(", ")}. Until they are set, sign-ups use Supabase&apos;s built-in mailer, which sends only 2 emails per hour for the whole project.</p>}
+            {cfg.missing.length > 0 && <p className="text-xs text-warn">Missing server settings: {cfg.missing.join(", ")}. Until they are set, Supabase Auth sends sign-up emails itself: through our SMTP server if Custom SMTP is set in Supabase (its hourly email limit applies), otherwise through Supabase&apos;s built-in mailer (2 per hour).</p>}
             {emailHeadroom != null && <p className="text-xs text-muted">Email capacity left in the last 24 h: <strong>{n(emailHeadroom)}</strong> of {n(providerCap)} (pending verifications: {n(rep?.students.pending_verification)}).</p>}
             {queueMsg && <p className="text-xs text-muted">{queueMsg}</p>}
           </div>

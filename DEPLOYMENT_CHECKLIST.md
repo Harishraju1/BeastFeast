@@ -1,22 +1,63 @@
 # Deployment checklist — workshop readiness (≈1,000 students)
 
-Last updated: 2026-12-02 (server sign-up + email queue, migration 0019).
+Last updated: 2026-12-02 (own SMTP server for all email; migrations 0019 + 0020).
 
-## Where the "2 emails per hour" limit comes from
+## Where the email limit comes from
 
 | Layer | Limit | Ours? |
 | --- | --- | --- |
-| **Supabase Auth built-in mailer** | **2 emails per hour, for the whole project**, and only delivered to the project's team members | **This is the limit.** Only the dashboard can change it. |
-| Supabase Auth rate limits | Configurable per project: emails/hour (only above 2 once a custom SMTP is set), sign-ins and sign-ups per IP per 5 min, token refreshes, OTP verifications | Dashboard setting |
-| SMTP provider | Whatever the plan allows per day | Chosen by you |
-| BEAST FEAST app (2026-12-02) | Server sign-up: per-account cooldown 60 s and 5 emails/hour per address, 5 sign-up attempts/hour per address, 10,000/hour per IP as a backstop only; one active email per address; idempotent requests | Code + migration 0019 |
-| Email provider (new path) | The app sends through your own provider, within each provider’s daily quota (Brevo free 300/day, Gmail SMTP ≈500/day, Resend free 100/day) | Vercel env vars |
-| Vercel serverless / database | No email involvement | — |
+| **Supabase Auth built-in mailer** | **2 emails per hour, for the whole project**, only delivered to team members | Replaced by our SMTP server (step 1) |
+| Supabase Auth rate limits | Emails/hour (adjustable once Custom SMTP is set), sign-ins/sign-ups per IP per 5 min, token verifications | Set by `npm run smtp:configure-supabase` |
+| **Our SMTP server (Gmail, smtp.gmail.com:465)** | **Personal Gmail ≈ 500 emails per rolling 24 h** (Google Workspace: 2,000). Over it Gmail answers `550 5.4.5` and blocks sending for up to 24 h | The real ceiling. App is set to 450/day, 20/min |
+| BEAST FEAST app | Per-account limits (60 s cooldown, 5 emails/h per address, 5 sign-up attempts/h per address), 10,000/h per IP backstop; one active email per address; idempotent requests | Code + migrations 0019/0020 |
 
 Email is sent ONLY for (1) the one-time sign-up confirmation and (2) password resets. Students stay signed in
 (cookie session, refreshed automatically) and never need an email to come back.
 
-## Option A (recommended for the workshop): pre-created accounts — no email at all
+**Capacity, honestly:** one personal Gmail account can confirm about 450 students per 24 hours. 1,000 students in one
+day does not fit in that account's limit, whatever the code does. With the server queue (step 2) all 1,000 can still
+*create* their accounts immediately; emails beyond the daily limit wait in the queue and go out as the rolling window
+frees up (each with a fresh link). To confirm 1,000 on the same day: pre-create accounts (Option A below) for part of
+the class, or send from a Google Workspace account (2,000/day; a paid plan — your decision).
+
+## Step 1: Supabase Auth sends through our SMTP server (native Custom SMTP)
+
+Needs a Supabase personal access token: Dashboard → Account (top right) → **Access Tokens** → Generate. Put it in
+`.env.local` as `SUPABASE_ACCESS_TOKEN=…` (git-ignored; never paste it into chat or the repository). Then:
+
+```powershell
+npm run smtp:check                                   # Gmail connection + TLS + login (sends nothing)
+npm run smtp:configure-supabase                      # shows the current Supabase email settings (read only)
+npm run smtp:configure-supabase -- --apply           # backup (no secrets) → set SMTP, branded templates, limits → verify
+```
+
+It sets: SMTP host/port/user/app password/sender name/address from `SMTP_URL` + `EMAIL_FROM`; the branded
+"Confirm your BEAST FEAST account" and reset templates (keeping Supabase's own `{{ .ConfirmationURL }}`); emails per
+hour = 200 (two busy hours stay under Gmail's daily limit; change with `--emails-per-hour=`); per-IP sign-in and
+verification limits raised to 150 per 5 minutes for campus Wi-Fi. Email confirmation stays ON.
+Same thing by hand: Supabase → Authentication → Emails → SMTP Settings (host `smtp.gmail.com`, port `465`,
+username = the Gmail address, password = the 16-character app password, sender = the same Gmail address), then
+Authentication → Rate Limits.
+
+## Step 2 (for bursts): server sign-up + persistent email queue
+
+The sign-up page calls `/api/auth/signup` first. The server creates the unconfirmed account with the Auth admin API
+(Supabase sends nothing), queues the confirmation in `email_outbox`, and our queue sends it through the same SMTP server
+within its per-minute and per-day limits, with retries (exponential backoff + jitter), dead-letter after 6
+message-specific failures, recovery of jobs from crashed workers, and a fresh link for any job that waited over an hour.
+SMTP outages, login failures and quota hits do not use up attempts. The student must still open the link. If the
+settings below are missing, the page falls back to the direct Supabase sign-up (step 1).
+
+1. `npm run db:backup`, then `npm run db:push` (applies `0020_smtp_monitoring.sql`; 0019 is already live).
+2. **Vercel → Project → Settings → Environment Variables (Production)**: `SMTP_URL`, `EMAIL_FROM`,
+   `EMAIL_PROVIDERS=smtp`, `SMTP_PER_DAY=450`, `SMTP_PER_MINUTE=20`, `SUPABASE_SERVICE_ROLE_KEY`, `SITE_URL`,
+   `CRON_SECRET` (values: see `.env.local` / `.env.example`). Server-only — no `NEXT_PUBLIC_` prefix. Redeploy.
+3. Admin → **SMTP EMAIL MONITORING** → "Test SMTP connection" should show Connection OK (TLS) and Login OK, and
+   "server queue active". Do one test sign-up and watch: pending → accepted by SMTP.
+4. Supabase → **Authentication → URL Configuration**: Site URL `https://beast-feast-pi.vercel.app`, redirect allow-list
+   `https://beast-feast-pi.vercel.app/**`.
+
+## Option A: pre-created accounts — no email at all
 
 ```powershell
 npm run accounts:bulk -- students.csv            # dry run: checks every row
@@ -25,39 +66,7 @@ npm run accounts:bulk -- students.csv --apply    # creates confirmed accounts
 
 `students.csv` columns: `name,email,niat_id,phone` (niat_id and phone optional). The script writes a credentials file
 with temporary passwords **outside the repository** (`../beast-feast-backups/`). Hand it out privately, then delete
-it. Uses `SUPABASE_SERVICE_ROLE_KEY` from `.env.local` on this machine only. Verified 2026-11-27: the accounts it
-creates can sign in immediately, and the profile trigger runs.
-
-## Option B (new, recommended for self-registration): server sign-up + email queue
-
-Since 2026-12-02 the sign-up page calls `/api/auth/signup` first. The server creates the unconfirmed account with the
-Auth admin API (Supabase sends nothing), queues the confirmation email in `email_outbox`, and sends it through YOUR
-provider with retries, backoff and per-provider quotas. The student must still open the link: nothing is marked
-confirmed without it. If the server settings below are missing, the page silently falls back to the old direct
-sign-up (Supabase mailer, 2 emails/hour).
-
-1. **Apply migration 0019** (additive; a backup was taken 2026-12-01 in `../beast-feast-backups/2026-12-01T18-31-30-152Z`):
-   `npm run db:backup` then `npm run db:push` (only `0019_event_capacity.sql` is pending; dry run confirmed).
-2. **Pick providers** and create API keys / an SMTP app password. Free plans per day: Brevo 300, Gmail SMTP about 500,
-   Resend 100. Listing several (`EMAIL_PROVIDERS=brevo,smtp,resend`) adds them up (≈900/day free); the queue moves to
-   the next provider when one is used up and keeps the rest queued until quota frees up. **1,000 sign-ups in one day
-   need either ≈1,000/day of combined quota or a paid plan** (e.g. Brevo Starter, Resend Pro, Amazon SES).
-   Verify the sender address/domain with each provider (SPF/DKIM), or emails land in spam.
-3. **Vercel → Project → Settings → Environment Variables (Production)**: `SUPABASE_SERVICE_ROLE_KEY`, `SITE_URL`,
-   `EMAIL_FROM`, `EMAIL_PROVIDERS` and each provider’s key/limits (see `.env.example`), plus `CRON_SECRET`.
-   These are server-only (no `NEXT_PUBLIC_` prefix); the secret key is used only by `src/lib/server/*`.
-   Redeploy afterwards.
-4. Admin → **EVENT CAPACITY & PLATFORM HEALTH** shows “Mode: server queue”, each provider’s limits and any missing
-   setting by name. Do one test sign-up with a non-team address and watch the email go queued → sent.
-5. Supabase → **Authentication → URL Configuration**: Site URL `https://beast-feast-pi.vercel.app`, redirect allow-list
-   `https://beast-feast-pi.vercel.app/**`. Links now land on `/auth/confirm`, which redeems them only when the
-   student presses the button (mail scanners that pre-open links cannot use them up).
-
-### Option C (old): Supabase custom SMTP
-
-Still works and needs no code: Supabase → Authentication → Emails → SMTP Settings, then Rate Limits → emails/hour.
-It does not give queueing, retries, per-account cooldowns or delivery status.
-
+it. Uses `SUPABASE_SERVICE_ROLE_KEY` from `.env.local` on this machine only.
 ## Sign-in limit per network (important for a classroom)
 
 Supabase limits **sign-ins and sign-ups per IP address**. A classroom behind one Wi-Fi router shares one public IP.
@@ -88,11 +97,12 @@ Passkeys are not offered: Supabase Auth has no passkey sign-in for this project'
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | `.env.production` (committed) | No | Publishable key; RLS protects data |
 | `NEXT_PUBLIC_AUTH_GOOGLE` | Vercel env (optional) | No | `1` shows the Google button |
 | `SUPABASE_SERVICE_ROLE_KEY` | `.env.local` (scripts) and Vercel **server** env (Production) for `/api/auth/*` | **Yes** | Server-only code in `src/lib/server/*`; never `NEXT_PUBLIC_`, never in the repo |
-| `SITE_URL`, `EMAIL_FROM`, `EMAIL_PROVIDERS`, `*_PER_DAY`, `*_PER_MINUTE` | Vercel env | No | Where links point, the sender, provider order and quotas |
-| `BREVO_API_KEY`, `SMTP_URL`, `RESEND_API_KEY` | Vercel env | **Yes** | Email provider credentials |
+| `SITE_URL`, `EMAIL_FROM`, `EMAIL_PROVIDERS=smtp`, `SMTP_PER_DAY`, `SMTP_PER_MINUTE` | Vercel env | No | Where links point, the sender, SMTP quotas |
+| `SMTP_URL` | `.env.local` and Vercel env | **Yes** | SMTP server + app password; also entered into Supabase Custom SMTP by `smtp:configure-supabase` |
+| `SUPABASE_ACCESS_TOKEN` | `.env.local` only | **Yes** | Only for `smtp:configure-supabase`; revoke it afterwards if you like |
 | `SUPABASE_DB_URL` | `.env.local` only | **Yes** | `db:push`, `db:backup` |
 | `CRON_SECRET` | Vercel env | **Yes** | Required by `/api/cron/daily-xp-reset` and `/api/cron/email-outbox` (the email cron refuses to run without it) |
-| Supabase custom SMTP (Option C only) | Supabase dashboard only | **Yes** | Never in code |
+| Supabase Custom SMTP password | Supabase Auth settings | **Yes** | Stored by Supabase; never returned by its API, never in code |
 
 ## Release steps
 

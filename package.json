@@ -30,6 +30,8 @@
     "sim:bench": "tsx scripts/sim-benchmark.ts",
     "sim:coverage": "tsx scripts/sim-coverage.ts",
     "load:event": "tsx scripts/event-load-test.ts",
+    "smtp:check": "tsx scripts/smtp-check.ts",
+    "smtp:configure-supabase": "tsx scripts/configure-supabase-smtp.ts",
     "auth:link-smoke": "tsx scripts/auth-link-smoke.ts"
   },
   "dependencies": {
@@ -57,9 +59,11 @@
     "@types/nodemailer": "^8.0.2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/smtp-server": "^3.5.13",
     "@types/three": "^0.187.0",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "smtp-server": "^3.21.8",
     "tailwindcss": "4.3.3",
     "tsx": "^4.23.15",
     "typescript": "^5",

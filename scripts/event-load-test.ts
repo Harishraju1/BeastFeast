@@ -23,6 +23,7 @@
  */
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { type SinkStats, startSmtpSink } from "./lib/smtp-sink";
 
 const arg = (k: string, d: string) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split("=")[1] ?? d;
 const STAGES = arg("stages", "100,250,500,750,1000").split(",").map(Number);
@@ -32,7 +33,15 @@ const ADMIN_LATENCY = arg("admin-latency", "120");
 const EMAIL_PER_MINUTE = arg("email-per-minute", "100000");
 const NO_SERVER = process.argv.includes("--no-server");
 const SPREAD_S = Number(arg("spread", "0")); // 0 = every student at the same instant; N = arrivals spread over N seconds
-const POLL_LIMIT_MS = 180_000;
+const POLL_LIMIT_MS = Number(arg("poll-limit", "180")) * 1000;
+// --smtp: send through a REAL SMTP conversation (STARTTLS + login) to a local test SMTP server that delivers nothing
+const SMTP = process.argv.includes("--smtp");
+const SMTP_PORT = Number(arg("smtp-port", "2526"));
+const SINK_PER_MINUTE = arg("sink-per-minute", "");   // the test server's own limit (imitates Gmail: 421 4.7.0)
+const SINK_PER_DAY = arg("sink-per-day", "");         // (imitates Gmail: 550 5.4.5)
+const SINK_LATENCY = Number(arg("smtp-latency", "400")); // Gmail accepted our test email in ~0.5 s
+const QUEUE_PER_MINUTE = arg("queue-per-minute", "100000"); // SMTP_PER_MINUTE the app's queue is configured with
+const QUEUE_PER_DAY = arg("queue-per-day", "100000");       // SMTP_PER_DAY
 
 type Sample = { route: string; ms: number; status: number; err?: string };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -119,12 +128,26 @@ async function student(stage: number, i: number, ip: string, samples: Sample[]) 
       }
     }
     const resend = await call(samples, "POST /api/auth/resend", `${BASE}/api/auth/resend`, post({ email, requestId: crypto.randomUUID() }));
-    r.resendHeld = resend.status === 429 || resend.status === 202; // 429 cooldown, or 202 joining a still-queued email
-    if (resend.status === 202 && resend.json?.status === "verification_queued") r.resendHeld = false; // a second email would be a bug
+    // the answer is generic (202) by design; with --smtp the test SMTP server proves no second email went out
+    r.resendHeld = (resend.status === 202 && resend.json?.requestId === undefined) || resend.status === 429;
   }
   const garage = await call(samples, "GET /garage", `${BASE}/garage`, { ip });
   r.pageOk = garage.status === 200;
   return r;
+}
+
+function snapshot(s: SinkStats) {
+  return { accepted: s.accepted, rejectedMinute: s.rejectedMinute, rejectedDay: s.rejectedDay, authFailures: s.authFailures, withLink: s.withLink, acceptN: s.acceptMs.length, per: new Map(s.perRecipient) };
+}
+function smtpDelta(b: ReturnType<typeof snapshot>, s: SinkStats, students: number) {
+  const fresh = [...s.perRecipient.entries()].filter(([k]) => !b.per.has(k));
+  const ms = s.acceptMs.slice(b.acceptN);
+  return {
+    accepted: s.accepted - b.accepted, acceptanceRate: (s.accepted - b.accepted) / students,
+    duplicateRecipients: fresh.filter(([, v]) => v > 1).length, withLink: s.withLink - b.withLink,
+    refusedMinute: s.rejectedMinute - b.rejectedMinute, refusedDay: s.rejectedDay - b.rejectedDay, authFailures: s.authFailures - b.authFailures,
+    replyP50: pct(ms, 0.5), replyP95: pct(ms, 0.95),
+  };
 }
 
 async function waitForServer() {
@@ -155,6 +178,7 @@ function stopServer(child: ChildProcess | null) {
 
 async function main() {
   let child: ChildProcess | null = null;
+  const sink = SMTP ? await startSmtpSink({ port: SMTP_PORT, user: "loadtest", pass: "loadtest-pass", perMinute: SINK_PER_MINUTE ? Number(SINK_PER_MINUTE) : undefined, perDay: SINK_PER_DAY ? Number(SINK_PER_DAY) : undefined, latencyMs: SINK_LATENCY }) : null;
   if (!NO_SERVER) {
     const busy = await fetch(BASE).then(() => true, () => false);
     if (busy) throw new Error(`something is already listening at ${BASE}; stop it first (a stale test server would skew the results)`);
@@ -164,7 +188,11 @@ async function main() {
     });
     child = spawn("npx", ["next", "start", "-p", String(PORT)], {
       shell: process.platform === "win32",
-      env: { ...process.env, BEAST_LOADTEST_MEMORY: "1", VERCEL: "", LOADTEST_ADMIN_LATENCY_MS: ADMIN_LATENCY, EMAIL_MOCK_PER_MINUTE: EMAIL_PER_MINUTE, SITE_URL: BASE, PORT: String(PORT) },
+      env: {
+        ...process.env, BEAST_LOADTEST_MEMORY: "1", VERCEL: "", LOADTEST_ADMIN_LATENCY_MS: ADMIN_LATENCY, EMAIL_MOCK_PER_MINUTE: EMAIL_PER_MINUTE, SITE_URL: BASE, PORT: String(PORT),
+        // never the real SMTP server: the load test only ever talks to the local test SMTP server
+        SMTP_URL: "", LOADTEST_SMTP_URL: SMTP ? `smtp://loadtest:loadtest-pass@127.0.0.1:${SMTP_PORT}?selfsigned=1` : "", SMTP_PER_MINUTE: QUEUE_PER_MINUTE, SMTP_PER_DAY: QUEUE_PER_DAY,
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stderr?.on("data", (d) => process.stderr.write(`[server] ${d}`));
@@ -183,6 +211,7 @@ async function main() {
       const m = serverMemoryMb(child);
       if (m && m > peakMem) peakMem = m;
     }, 2000);
+    const before = sink ? snapshot(sink.stats) : null;
     const t0 = performance.now();
     const runs = await Promise.all(Array.from({ length: n }, (_, i) => student(n, i, ip, samples)));
     const wall = (performance.now() - t0) / 1000;
@@ -209,16 +238,19 @@ async function main() {
       peakServerMemoryMb: peakMem || null,
       routes: Object.fromEntries(["GET /login", "POST /api/auth/signup", "POST /api/auth/signup (duplicate)", "GET /api/auth/email-status", "POST /api/auth/resend", "GET /garage"].map((r) => [r, lat(r)])),
       sampleErrors: [...new Set(runs.flatMap((r) => r.errors))].slice(0, 5),
+      smtp: sink && before ? smtpDelta(before, sink.stats, n) : null,
     };
     results.push(row);
     const s = row.routes["POST /api/auth/signup"];
+    if (row.smtp) console.log(`      SMTP: accepted ${row.smtp.accepted} (${(row.smtp.acceptanceRate * 100).toFixed(1)} %), duplicates ${row.smtp.duplicateRecipients}, with link ${row.smtp.withLink}, refused minute/day ${row.smtp.refusedMinute}/${row.smtp.refusedDay}, login failures ${row.smtp.authFailures}, server reply p50/p95 ${row.smtp.replyP50}/${row.smtp.replyP95} ms`);
     console.log(`${String(n).padStart(5)} students: signup ${(row.signupSuccessRate * 100).toFixed(1)} % · emails ${(row.emailSentRate * 100).toFixed(1)} % · signup p50/p95/p99 ${s.p50}/${s.p95}/${s.p99} ms · 429 ${row.http429} · errors ${(row.apiErrorRate * 100).toFixed(2)} % · email delay p95 ${row.emailQueueDelay.p95} ms · ${row.wallSeconds}s`);
     await sleep(2000);
   }
   stopServer(child);
+  await sink?.close();
 
-  const meta = { at: new Date().toISOString(), base: BASE, adminLatencyMs: Number(ADMIN_LATENCY), mockEmailPerMinute: Number(EMAIL_PER_MINUTE), machine: `${process.platform} ${process.arch}, Node ${process.version}`, mode: "next start (production build), in-memory auth store, mock email provider", arrival: SPREAD_S ? `spread over ${SPREAD_S} s` : "all at the same instant" };
-  const tag = SPREAD_S ? `spread${SPREAD_S}s` : "burst";
+  const meta = { at: new Date().toISOString(), base: BASE, adminLatencyMs: Number(ADMIN_LATENCY), mockEmailPerMinute: Number(EMAIL_PER_MINUTE), machine: `${process.platform} ${process.arch}, Node ${process.version}`, mode: SMTP ? `next start (production build), in-memory auth store, real SMTP (STARTTLS + login) to a local test SMTP server (${SINK_LATENCY} ms reply; limits ${SINK_PER_MINUTE || "none"}/min, ${SINK_PER_DAY || "none"}/day; queue configured ${QUEUE_PER_MINUTE}/min, ${QUEUE_PER_DAY}/day)` : "next start (production build), in-memory auth store, mock email provider", arrival: SPREAD_S ? `spread over ${SPREAD_S} s` : "all at the same instant" };
+  const tag = (SMTP ? "smtp-" : "") + (arg("tag", "") || (SPREAD_S ? `spread${SPREAD_S}s` : "burst"));
   writeFileSync(`load-test-results-${tag}.json`, JSON.stringify({ meta, results }, null, 2));
   const f = (v: number) => `${(v * 100).toFixed(1)} %`;
   const md = [
@@ -234,7 +266,10 @@ async function main() {
       return `| ${x.students} | ${f(x.signupSuccessRate)} | ${f(x.duplicateClickHandled)} | ${f(x.emailSentRate)} | ${f(x.resendHeldByCooldown)} | ${s.p50} / ${s.p95} / ${s.p99} ms | ${x.routes["GET /api/auth/email-status"].p95} ms | ${f(x.apiErrorRate)} | ${x.http429} | ${x.emailQueueDelay.p50} / ${x.emailQueueDelay.p95} ms | ${x.peakServerMemoryMb ?? "—"} MB | ${x.wallSeconds} s |`;
     }),
     "",
-    "Not covered here: Supabase Auth's password sign-in endpoint and the real email provider (both external services with their own limits).",
+    ...(SMTP ? ["", "| Students | Accepted by test SMTP server | Duplicate emails | Emails with a confirmation link | Refused (minute / day limit) | SMTP reply p50 / p95 |", "| --- | --- | --- | --- | --- | --- |",
+      ...results.map((r) => { const s = (r as { students: number; smtp: ReturnType<typeof smtpDelta> }).smtp; return `| ${(r as { students: number }).students} | ${s.accepted} (${f(s.acceptanceRate)}) | ${s.duplicateRecipients} | ${s.withLink} | ${s.refusedMinute} / ${s.refusedDay} | ${s.replyP50} / ${s.replyP95} ms |`; })] : []),
+    "",
+    "Not covered here: Supabase Auth's password sign-in endpoint and the real SMTP server's inbox delivery (external services with their own limits). No real email is sent by this test.",
   ].join("\n");
   writeFileSync(`LOAD_TEST_RESULTS-${tag}.md`, md + "\n");
   console.log(`\nwrote LOAD_TEST_RESULTS-${tag}.md and load-test-results-${tag}.json`);

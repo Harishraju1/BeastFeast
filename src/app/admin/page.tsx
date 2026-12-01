@@ -3,6 +3,7 @@ import { VideoManager } from "@/components/admin/VideoManager";
 import { useEffect, useMemo, useState } from "react";
 import { Monitoring } from "@/components/admin/Monitoring";
 import { EventCapacity } from "@/components/admin/EventCapacity";
+import { SmtpMonitoring } from "@/components/admin/SmtpMonitoring";
 import { RequireAuth } from "@/components/shell/AppShell";
 import { Badge, Button, Field, PageHeader, Panel, Tabs } from "@/components/ui";
 import { useApp } from "@/lib/store/app";
@@ -17,7 +18,7 @@ import { XpRulesEditor } from "@/components/admin/XpRulesEditor";
 import { UserManagement } from "@/components/admin/UserManagement";
 import { ROLE_LABEL, isStaff } from "@/lib/roles";
 
-type Tab = "users" | "admins" | "xp" | "components" | "learning" | "videos" | "missions" | "announcements" | "competitions" | "featured" | "analytics" | "monitoring" | "capacity";
+type Tab = "users" | "admins" | "xp" | "components" | "learning" | "videos" | "missions" | "announcements" | "competitions" | "featured" | "analytics" | "monitoring" | "capacity" | "smtp";
 const rid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 9)}`;
 
 function Components() {
@@ -56,7 +57,7 @@ function Components() {
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[320px_1fr]">
       <Panel title="Catalogue" actions={<Button size="sm" onClick={() => void addNew()}>+ Add</Button>}>
-        <input className="bf-input mb-2" placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className="bf-input mb-2" placeholder="Searchâ€¦" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="max-h-[60vh] overflow-auto">
           {comps.map((x) => (
             <button key={x.id} onClick={() => setId(x.id)} className={`flex w-full justify-between rounded px-2 py-1 text-left text-sm ${id === x.id ? "bg-accent/15 text-accent-ink" : "hover:bg-panel2"}`}>
@@ -66,7 +67,7 @@ function Components() {
         </div>
       </Panel>
       {c ? (
-        <Panel title={`Edit · ${c.name}`} actions={<Button size="sm" variant="primary" onClick={() => void save()}>Save</Button>}>
+        <Panel title={`Edit Â· ${c.name}`} actions={<Button size="sm" variant="primary" onClick={() => void save()}>Save</Button>}>
           <div className="grid gap-3 md:grid-cols-2">
             <Field label="Manufacturer"><input className="bf-input" value={draft.manufacturer ?? ""} onChange={(e) => setDraft({ ...draft, manufacturer: e.target.value })} /></Field>
             <Field label="Model"><input className="bf-input" value={draft.model ?? ""} onChange={(e) => setDraft({ ...draft, model: e.target.value })} /></Field>
@@ -74,13 +75,13 @@ function Components() {
             <Field label="Verification" hint="Mark 'admin-verified' only after checking the values against the datasheet."><select className="bf-input" value={draft.verification} onChange={(e) => setDraft({ ...draft, verification: e.target.value as VerificationStatus })}>{["admin-verified", "datasheet-referenced", "generic-convention", "unverified"].map((s) => <option key={s}>{s}</option>)}</select></Field>
             <Field label="Datasheet URL"><input className="bf-input" value={draft.datasheetUrl ?? ""} onChange={(e) => setDraft({ ...draft, datasheetUrl: e.target.value || null })} /></Field>
             <Field label="3D model URL (glTF)"><input className="bf-input" value={draft.model3d ?? ""} onChange={(e) => setDraft({ ...draft, model3d: e.target.value || null })} /></Field>
-            <Field label="Component image (verified photo, ≤500 KB)">
+            <Field label="Component image (verified photo, â‰¤500 KB)">
               <input type="file" accept="image/*" className="text-xs" onChange={(e) => { const f = e.target.files?.[0]; if (!f) return; if (f.size > 500_000) return toast("error", "Image too large"); const r = new FileReader(); r.onload = () => setDraft({ ...draft, image: String(r.result) }); r.readAsDataURL(f); }} />
               {draft.image && <img src={draft.image} alt="" className="mt-2 h-24 rounded border border-line object-contain" />}
             </Field>
             <Field label="Description"><textarea className="bf-input min-h-24" value={draft.description ?? ""} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></Field>
           </div>
-          <Field label="Pin definitions (JSON: id, label, fn, side, caps, arduinoPin, vRange …)" hint="Saving changed pins marks the pinout as datasheet-referenced. The validator and simulator use these pins immediately.">
+          <Field label="Pin definitions (JSON: id, label, fn, side, caps, arduinoPin, vRange â€¦)" hint="Saving changed pins marks the pinout as datasheet-referenced. The validator and simulator use these pins immediately.">
             <textarea className="bf-input min-h-64 font-mono text-[11px]" value={draft.pinsJson ?? ""} onChange={(e) => setDraft({ ...draft, pinsJson: e.target.value })} />
           </Field>
         </Panel>
@@ -108,7 +109,7 @@ function Learning() {
           <Field label="Instructor notes (shown in the lesson)"><textarea className="bf-input min-h-32" value={d.extraNotes ?? ""} onChange={(e) => setD({ ...d, extraNotes: e.target.value || undefined })} /></Field>
         </div>
       </Panel>
-      <Panel title={`Add quiz question to “${t.title}”`}>
+      <Panel title={`Add quiz question to â€œ${t.title}â€`}>
         <div className="space-y-3">
           <Field label="Question"><textarea className="bf-input" value={qd.prompt} onChange={(e) => setQd({ ...qd, prompt: e.target.value })} /></Field>
           <Field label="Options (one per line)"><textarea className="bf-input" value={qd.options} onChange={(e) => setQd({ ...qd, options: e.target.value })} /></Field>
@@ -119,7 +120,7 @@ function Learning() {
           <Field label="Explanation"><textarea className="bf-input" value={qd.explanation} onChange={(e) => setQd({ ...qd, explanation: e.target.value })} /></Field>
           <Button variant="primary" onClick={async () => {
             const opts = qd.options.split("\n").map((s) => s.trim()).filter(Boolean);
-            if (!qd.prompt || opts.length < 2 || qd.answer >= opts.length || !qd.explanation) return toast("error", "Fill in the question, ≥2 options, a valid answer and an explanation.");
+            if (!qd.prompt || opts.length < 2 || qd.answer >= opts.length || !qd.explanation) return toast("error", "Fill in the question, â‰¥2 options, a valid answer and an explanation.");
             const question: QuizQuestion = { id: `${tid}-admin-${Date.now()}`, type: "mcq", prompt: qd.prompt, options: opts, answerIndex: qd.answer, explanation: qd.explanation, difficulty: qd.difficulty, xp: qd.difficulty * 5 };
             await saveContent({ extraQuestions: [...content.extraQuestions, { topicId: tid, question }] });
             toast("success", "Question added");
@@ -149,7 +150,7 @@ function Missions() {
               <textarea className="bf-input" value={x.description} onChange={(e) => setM(m.map((y, j) => (j === i ? { ...y, description: e.target.value } : y)))} />
             </div>
             <select multiple className="bf-input h-28" value={x.topicIds} onChange={(e) => setM(m.map((y, j) => (j === i ? { ...y, topicIds: [...e.target.selectedOptions].map((o) => o.value) } : y)))}>
-              {TOPICS.map((t) => <option key={t.id} value={t.id}>{t.pathId.toUpperCase()} · {t.title}</option>)}
+              {TOPICS.map((t) => <option key={t.id} value={t.id}>{t.pathId.toUpperCase()} Â· {t.title}</option>)}
             </select>
           </div>
         ))}
@@ -188,7 +189,7 @@ function Competitions() {
   const [r, setR] = useState(content.rules);
   const num = (v: string) => Number(v);
   return (
-    <Panel title="Competition rules" actions={<Button size="sm" variant="primary" onClick={async () => { await saveContent({ rules: r }); toast("success", "Rules saved — used by validation and the arena"); }}>Save</Button>}>
+    <Panel title="Competition rules" actions={<Button size="sm" variant="primary" onClick={async () => { await saveContent({ rules: r }); toast("success", "Rules saved â€” used by validation and the arena"); }}>Save</Button>}>
       <div className="grid gap-6 md:grid-cols-3">
         <div className="space-y-2"><div className="bf-label text-accent-ink">Sumo</div>
           <Field label="Max length (mm)"><input className="bf-input" type="number" value={r.sumo.maxLength_mm} onChange={(e) => setR({ ...r, sumo: { ...r.sumo, maxLength_mm: num(e.target.value) } })} /></Field>
@@ -222,7 +223,7 @@ function Featured() {
       {all.map((p) => (
         <label key={p.id} className="flex items-center gap-2 border-b border-line py-1.5 text-sm">
           <input type="checkbox" checked={content.featuredProjects.includes(p.id)} onChange={(e) => void saveContent({ featuredProjects: e.target.checked ? [...content.featuredProjects, p.id] : content.featuredProjects.filter((x) => x !== p.id) })} />
-          {p.name} <Badge>{p.competition}</Badge> <span className="text-xs text-muted">{p.parts.length} parts · {p.simulations.length} runs</span>
+          {p.name} <Badge>{p.competition}</Badge> <span className="text-xs text-muted">{p.parts.length} parts Â· {p.simulations.length} runs</span>
         </label>
       ))}
       {!all.length && <div className="text-sm text-muted">No projects visible.</div>}
@@ -245,10 +246,10 @@ function Analytics() {
       </Panel>
       <Panel title="Simulation statistics">
         <div className="text-sm text-muted">
-          <div>Code-controlled runs: {sims.filter((s) => s.controlMode === "code").length} · manual: {sims.filter((s) => s.controlMode === "manual").length}</div>
-          <div>Completed: {sims.filter((s) => s.outcome === "completed").length} · wins {sims.filter((s) => s.outcome === "win").length} · losses {sims.filter((s) => s.outcome === "loss").length}</div>
-          <div>Average collisions per run: {sims.length ? (sims.reduce((a, s) => a + (s.collisions ?? 0), 0) / sims.length).toFixed(1) : "—"}</div>
-          <div>Most common critical issue: {mostCommon(all.flatMap((p) => p.validation?.issues.filter((i) => i.severity === "critical").map((i) => i.code) ?? [])) ?? "—"}</div>
+          <div>Code-controlled runs: {sims.filter((s) => s.controlMode === "code").length} Â· manual: {sims.filter((s) => s.controlMode === "manual").length}</div>
+          <div>Completed: {sims.filter((s) => s.outcome === "completed").length} Â· wins {sims.filter((s) => s.outcome === "win").length} Â· losses {sims.filter((s) => s.outcome === "loss").length}</div>
+          <div>Average collisions per run: {sims.length ? (sims.reduce((a, s) => a + (s.collisions ?? 0), 0) / sims.length).toFixed(1) : "â€”"}</div>
+          <div>Most common critical issue: {mostCommon(all.flatMap((p) => p.validation?.issues.filter((i) => i.severity === "critical").map((i) => i.code) ?? [])) ?? "â€”"}</div>
         </div>
       </Panel>
     </div>
@@ -267,9 +268,9 @@ function Inner() {
   if (!isStaff(user?.role)) return <div className="p-10 text-center text-bad">Administrator access required.</div>;
   return (
     <div className="mx-auto max-w-7xl px-5 py-8">
-      <PageHeader kicker={user?.role === "super_admin" ? "SUPER ADMIN · ROBOTICS CLUB KKH" : "ADMIN · ROBOTICS CLUB KKH"} title="Admin Dashboard" />
+      <PageHeader kicker={user?.role === "super_admin" ? "SUPER ADMIN Â· ROBOTICS CLUB KKH" : "ADMIN Â· ROBOTICS CLUB KKH"} title="Admin Dashboard" />
       <div className="mb-5 overflow-x-auto">
-        <Tabs value={tab} onChange={setTab} items={(["users", "admins", "xp", "components", "learning", "videos", "missions", "announcements", "competitions", "featured", "analytics", "monitoring", "capacity"] as Tab[]).map((t) => ({ value: t, label: t === "users" ? "User Management" : t === "admins" ? "Admin Management" : t === "xp" ? "XP Rules" : t === "monitoring" ? "Database & API Monitoring" : t === "capacity" ? "EVENT CAPACITY & PLATFORM HEALTH" : t[0].toUpperCase() + t.slice(1) }))} />
+        <Tabs value={tab} onChange={setTab} items={(["users", "admins", "xp", "components", "learning", "videos", "missions", "announcements", "competitions", "featured", "analytics", "monitoring", "capacity", "smtp"] as Tab[]).map((t) => ({ value: t, label: t === "users" ? "User Management" : t === "admins" ? "Admin Management" : t === "xp" ? "XP Rules" : t === "monitoring" ? "Database & API Monitoring" : t === "capacity" ? "EVENT CAPACITY & PLATFORM HEALTH" : t === "smtp" ? "SMTP EMAIL MONITORING" : t[0].toUpperCase() + t.slice(1) }))} />
       </div>
       {tab === "admins" && <AdminManagement />}
       {tab === "xp" && <XpRulesEditor />}
@@ -284,6 +285,7 @@ function Inner() {
       {tab === "analytics" && <Analytics />}
       {tab === "monitoring" && <Monitoring />}
       {tab === "capacity" && <EventCapacity />}
+      {tab === "smtp" && <SmtpMonitoring />}
     </div>
   );
 }

@@ -68,7 +68,7 @@ describe("server sign-up", () => {
     expect(r.body.status).toBe("already_confirmed");
     expect(m.jobs.length).toBe(before);
     const rr = await handleResend(m, m, { email: s.email }, CTX);
-    expect(rr.body.status).toBe("already_confirmed");
+    expect(rr.http).toBe(202); // the same answer as for any other address
     expect(m.jobs.length).toBe(before);
   });
 
@@ -129,8 +129,8 @@ describe("server sign-up", () => {
     await handleSignup(m, m, s, CTX);
     await processQueue(m, [mockProvider()]);
     const early = await handleResend(m, m, { email: s.email }, CTX);
-    expect(early.http).toBe(429);
-    expect(early.body.status).toBe("cooldown");
+    expect(early.http).toBe(202); // generic answer: nothing reveals the cooldown (or that the account exists)
+    expect(m.jobs).toHaveLength(1); // …but nothing was sent
     m.jobs.forEach((j) => (j.created_at -= 61_000)); // a minute later
     const ok = await handleResend(m, m, { email: s.email }, CTX);
     expect(ok.http).toBe(202);
@@ -138,10 +138,41 @@ describe("server sign-up", () => {
     expect(m.jobs[1].link).toContain("type=signup"); // keeps the password (a magic link would discard it)
   });
 
-  it("resend for an address with no account says so without sending anything", async () => {
-    const r = await handleResend(m, m, { email: "ghost@campus.test" }, CTX);
-    expect(r.body.status).toBe("no_pending_account");
-    expect(m.jobs).toHaveLength(0);
+  it("resend answers the same for unknown, confirmed and waiting addresses (no account lookup), and sends only for the waiting one", async () => {
+    const waiting = student();
+    const confirmed = student();
+    await handleSignup(m, m, waiting, CTX);
+    await handleSignup(m, m, confirmed, CTX);
+    m.confirm(m.users.get(confirmed.email)!.token!);
+    m.jobs.forEach((j) => (j.created_at -= 61_000));
+    await processQueue(m, [mockProvider()]);
+    const before = m.jobs.length;
+    const answers = await Promise.all(["ghost@campus.test", confirmed.email, waiting.email].map((email) => handleResend(m, m, { email }, CTX)));
+    expect(new Set(answers.map((a) => JSON.stringify(a))).size).toBe(1);
+    expect(answers[0].body.requestId).toBeUndefined();
+    expect(m.jobs.length).toBe(before + 1);
+    expect(m.jobs.at(-1)!.email).toBe(waiting.email);
+  });
+
+  it("repeated resend clicks and scripted abuse are capped per address", async () => {
+    const s = student();
+    await handleSignup(m, m, s, CTX);
+    const rs = [];
+    for (let i = 0; i < 12; i++) rs.push(await handleResend(m, m, { email: s.email }, CTX));
+    expect(m.jobs).toHaveLength(1); // one active email: clicks join it
+    expect(rs.at(-1)!.http).toBe(429); // 10 per hour per address, the same for every address
+  });
+
+  it("an expired or invalid confirmation token does not confirm anything", async () => {
+    const s = student();
+    await handleSignup(m, m, s, CTX);
+    const old = m.users.get(s.email)!.token!;
+    m.jobs.forEach((j) => (j.created_at -= 61_000));
+    await processQueue(m, [mockProvider()]);
+    await handleResend(m, m, { email: s.email }, CTX); // a new link replaces the old one
+    expect(m.confirm(old)).toBe(false);
+    expect(m.confirm("not-a-real-token")).toBe(false);
+    expect(m.users.get(s.email)!.confirmed).toBe(false);
   });
 
   it("password reset answers the same for registered and unknown addresses", async () => {

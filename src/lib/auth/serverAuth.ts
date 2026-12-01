@@ -225,12 +225,16 @@ export async function handleResend(admin: AuthAdmin, store: AuthStore, raw: { em
     await store.event("resend_rate_limited", "account");
     return res(429, { status: "rate_limited", retryAfter: lim.retryAfterS, message: `Too many requests for this email. Please try again in ${wait(lim.retryAfterS)}.` });
   }
+  // Same answer for unknown, confirmed, waiting and cooling-down addresses, so this cannot be used to find out
+  // who is registered. The per-address limit above counts every address the same way.
+  const generic = res(202, { status: "verification_queued", message: "If this email has an account waiting for confirmation, a new link is on its way — check your spam folder too, and allow a few minutes. Already confirmed? Just sign in with your password." });
   const state = await admin.userState(email);
-  if (!state) return res(404, { status: "no_pending_account", message: "No account is waiting for confirmation with this email. Create an account, or sign in if you already confirmed." });
-  if (state.confirmed) return res(200, { status: "already_confirmed", message: "This email is already confirmed — you can sign in. No email was sent." });
+  if (!state || state.confirmed) return generic;
   const r = await queueConfirmation(admin, store, email, requestId, ctx, "verification_queued");
-  if (r.http === 202) await store.event("resend_ok");
-  return r;
+  if (r.http >= 500) return r; // honest "try again" during an outage
+  if (r.body.status === "verification_queued") await store.event("resend_ok");
+  else await store.event("resend_rate_limited", "cooldown");
+  return generic;
 }
 
 /** Same answer whether or not the address has an account, so this cannot be used to look up who is registered. */
@@ -292,7 +296,7 @@ export async function handleStatus(store: AuthStore, requestId: unknown): Promis
   const s = await store.emailStatus(requestId);
   if (!s) return { http: 404, body: { status: "unknown", message: "No email found for this request." } };
   const msg =
-    s.status === "sent" ? "Sent. Check your inbox (and spam folder)."
+    s.status === "sent" ? "Accepted by our mail server. It usually arrives within a few minutes — check your inbox and spam folder."
     : s.status === "failed" ? "We could not send this email. Press “Resend confirmation email”, or ask a club admin."
     : s.status === "cancelled" ? "This email expired before it could be sent. Press “Resend confirmation email”."
     : s.attempts > 0 && s.last_error ? "The email service is busy; we will retry automatically."

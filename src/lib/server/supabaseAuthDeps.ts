@@ -5,7 +5,7 @@
  */
 import { type GenerateLinkParams, type SupabaseClient, createClient } from "@supabase/supabase-js";
 import type { AdminResult, AuthAdmin, AuthEventKind, AuthStore, EmailKindDb, EmailStatusRow, StoredResult } from "@/lib/auth/serverAuth";
-import type { FinishInput, OutboxJob, OutboxStore } from "@/lib/email/queue";
+import type { FinishInput, OutboxJob, OutboxStore, SmtpCheck } from "@/lib/email/queue";
 
 const TIMEOUT_MS = 10_000;
 function timeoutFetch(input: RequestInfo | URL, init?: RequestInit) {
@@ -105,7 +105,14 @@ export class SupabaseAuthDeps implements AuthAdmin, AuthStore, OutboxStore {
     return (await this.rpc<OutboxJob[]>("email_claim", { p_limit: limit })) ?? [];
   }
   async finish(id: string, r: FinishInput) {
-    await this.rpc("email_finish", { p_id: id, p_ok: r.ok, p_provider: r.provider ?? null, p_message_id: r.messageId ?? null, p_error: r.error ?? null, p_retry_in_s: r.retryInS });
+    await this.rpc("email_finish", {
+      p_id: id, p_ok: r.ok, p_provider: r.provider ?? null, p_message_id: r.messageId ?? null, p_error: r.error ?? null, p_retry_in_s: r.retryInS,
+      p_ms: r.ms == null ? null : Math.round(r.ms), p_response: r.response ?? null, p_category: r.category ?? null,
+    });
+  }
+  async recordCheck(c: SmtpCheck) {
+    const { error } = await this.sb.from("smtp_checks").insert({ ok: c.ok, stage: c.stage, ms: c.ms == null ? null : Math.round(c.ms), detail: c.detail?.slice(0, 160) ?? null });
+    if (error) console.warn("smtp_checks insert failed:", error.message);
   }
   async sentCounts() {
     const rows = await this.rpc<{ provider: string | null; last_minute: number; last_day: number }[]>("email_sent_counts", {});

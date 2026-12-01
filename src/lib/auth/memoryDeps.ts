@@ -5,10 +5,13 @@
  */
 import { randomUUID } from "node:crypto";
 import type { AdminResult, AuthAdmin, AuthEventKind, AuthStore, EmailKindDb, EmailStatusRow, StoredResult } from "./serverAuth";
-import type { FinishInput, OutboxJob, OutboxStore } from "@/lib/email/queue";
+import type { FinishInput, OutboxJob, OutboxStore, SmtpCheck } from "@/lib/email/queue";
 
 interface User { id: string; email: string; confirmed: boolean; niat: string; token: string | null }
-interface Job extends OutboxJob { status: EmailStatusRow["status"]; next_attempt_at: number; locked_at: number | null; created_at: number; sent_at: number | null; provider: string | null; last_error: string | null; user_id: string | null }
+interface Job extends OutboxJob {
+  status: EmailStatusRow["status"]; next_attempt_at: number; locked_at: number | null; created_at: number; sent_at: number | null;
+  provider: string | null; last_error: string | null; user_id: string | null; smtp_ms?: number | null; smtp_response?: string | null; fail_category?: string | null;
+}
 
 export class MemoryAuth implements AuthAdmin, AuthStore, OutboxStore {
   users = new Map<string, User>();
@@ -136,12 +139,19 @@ export class MemoryAuth implements AuthAdmin, AuthStore, OutboxStore {
     for (const j of due) Object.assign(j, { status: "sending", locked_at: now, attempts: j.attempts + 1 });
     return due.map((j) => ({ ...j }));
   }
+  checks: SmtpCheck[] = [];
+  async recordCheck(c: SmtpCheck) {
+    this.checks.push(c);
+  }
   async finish(id: string, r: FinishInput) {
     const j = this.jobs.find((x) => x.id === id);
     if (!j) return;
-    if (r.ok) Object.assign(j, { status: "sent", sent_at: this.now(), link: null, locked_at: null, provider: r.provider ?? null, last_error: null });
-    else if (r.retryInS == null || j.attempts >= j.max_attempts) Object.assign(j, { status: "failed", link: null, locked_at: null, provider: r.provider ?? j.provider, last_error: r.error ?? "failed" });
-    else Object.assign(j, { status: "queued", locked_at: null, provider: r.provider ?? j.provider, next_attempt_at: this.now() + Math.max(1, r.retryInS) * 1000, last_error: r.error ?? "retry" });
+    const outage = r.category === "connection" || r.category === "auth" || r.category === "quota";
+    Object.assign(j, { smtp_ms: r.ms ?? j.smtp_ms ?? null, fail_category: r.ok ? null : (r.category ?? null) });
+    if (r.ok) Object.assign(j, { status: "sent", sent_at: this.now(), link: null, locked_at: null, provider: r.provider ?? null, last_error: null, smtp_response: r.response ?? null });
+    else if (r.category === "skipped") Object.assign(j, { status: "cancelled", link: null, locked_at: null, last_error: r.error ?? "skipped" });
+    else if (r.retryInS == null || (j.attempts >= j.max_attempts && !outage)) Object.assign(j, { status: "failed", link: null, locked_at: null, provider: r.provider ?? j.provider, last_error: r.error ?? "failed" });
+    else Object.assign(j, { status: "queued", locked_at: null, provider: r.provider ?? j.provider, attempts: outage ? Math.max(0, j.attempts - 1) : j.attempts, next_attempt_at: this.now() + Math.max(1, r.retryInS) * 1000, last_error: r.error ?? "retry" });
   }
   async sentCounts() {
     const out: Record<string, { minute: number; day: number }> = {};

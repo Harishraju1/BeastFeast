@@ -1,28 +1,30 @@
 /**
- * Email providers for the outbox. Each one reports success, a retryable failure (throttled, provider down) or a
- * permanent failure (bad address, bad key), plus "quota exceeded" so the worker can move to the next provider.
+ * Email delivery for the outbox: our own SMTP server only (no email API services).
  *
  * Configured from server-only environment variables (never NEXT_PUBLIC_):
- *   EMAIL_PROVIDERS   order to try, e.g. "brevo,smtp,resend" (or "mock" for tests and load tests)
- *   EMAIL_FROM        "BEAST FEAST <no-reply@your-domain>" (must be a sender the provider has verified)
- *   BREVO_API_KEY     BREVO_PER_DAY (default 300)   BREVO_PER_MINUTE (default 60)
- *   SMTP_URL          e.g. smtps://user:app-password@smtp.gmail.com:465   SMTP_PER_DAY (500)   SMTP_PER_MINUTE (20)
- *   RESEND_API_KEY    RESEND_PER_DAY (default 100)  RESEND_PER_MINUTE (default 100)
- * The per-day defaults are the providers' free-plan limits; raise them only to match the plan you have.
+ *   EMAIL_PROVIDERS   "smtp" (or "mock" for tests and load tests, which sends nothing)
+ *   EMAIL_FROM        "BEAST FEAST <address@gmail.com>"; for Gmail it must be the account's own address
+ *   SMTP_URL          smtps://user%40gmail.com:app-password@smtp.gmail.com:465   (465 = TLS from the start)
+ *                     smtp://user:pass@host:587                                     (587 = STARTTLS, required)
+ *   SMTP_PER_DAY      default 450: personal Gmail allows about 500 a day (rolling 24 h); keep some headroom
+ *   SMTP_PER_MINUTE   default 20: spreads a burst so Gmail does not throttle the account
+ *
+ * A send result says what the SMTP server did: "accepted" (250 reply) is NOT proof the email reached the inbox.
+ * Failures are classified so the queue and the admin page can tell connection, login, quota and rejected apart.
  */
-import { isRetryableStatus, parseRetryAfter } from "./backoff";
-
+import { isIP } from "node:net";
 export interface EmailMessage {
   to: string;
   subject: string;
   html: string;
   text: string;
-  /** stable per outbox job, so a retried send is not delivered twice where the provider supports it */
+  /** stable per outbox job; sent as a header so a retried send can be recognised */
   idempotencyKey: string;
 }
+export type SmtpFailure = "connection" | "auth" | "quota" | "rejected" | "temporary";
 export type SendResult =
-  | { ok: true; id: string }
-  | { ok: false; retryable: boolean; error: string; retryAfterS?: number; quotaExceeded?: boolean };
+  | { ok: true; id: string; response?: string; ms?: number }
+  | { ok: false; retryable: boolean; error: string; retryAfterS?: number; quotaExceeded?: boolean; category?: SmtpFailure; ms?: number };
 
 export interface EmailProvider {
   name: string;
@@ -34,96 +36,58 @@ export interface EmailProvider {
 const TIMEOUT_MS = 15_000;
 const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : d);
 
-async function post(url: string, headers: Record<string, string>, body: unknown): Promise<Response> {
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), TIMEOUT_MS);
-  try {
-    return await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal: ctl.signal });
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-async function httpResult(res: Response, idField: string): Promise<SendResult> {
-  let json: Record<string, unknown> = {};
-  try {
-    json = (await res.json()) as Record<string, unknown>;
-  } catch {
-    /* empty body */
-  }
-  if (res.ok) return { ok: true, id: String(json[idField] ?? "") };
-  const msg = String(json.message ?? json.name ?? json.code ?? res.statusText ?? "error").slice(0, 200);
-  const quota = res.status === 429 && /quota|daily|limit/i.test(msg);
-  return { ok: false, retryable: isRetryableStatus(res.status), error: `HTTP ${res.status}: ${msg}`, retryAfterS: parseRetryAfter(res.headers.get("retry-after")), quotaExceeded: quota };
-}
-
-function parseFrom(from: string): { email: string; name?: string } {
-  const m = /^\s*(.*?)\s*<([^>]+)>\s*$/.exec(from);
-  return m ? { name: m[1].replace(/^"|"$/g, "") || undefined, email: m[2] } : { email: from.trim() };
-}
-
-export function resendProvider(apiKey: string, from: string, perDay: number, perMinute: number): EmailProvider {
+/** nodemailer options from an smtp(s):// URL. Port 465 → implicit TLS; anything else → STARTTLS is required. */
+export function smtpOptions(url: string) {
+  const u = new URL(url);
+  const port = Number(u.port) || (u.protocol === "smtps:" ? 465 : 587);
+  const secure = u.protocol === "smtps:" || port === 465;
+  // only for the local test SMTP server in load tests: accept its self-signed certificate
+  const selfSigned = u.searchParams.get("selfsigned") === "1" && (u.hostname === "127.0.0.1" || u.hostname === "localhost");
   return {
-    name: "resend",
-    perDay,
-    perMinute,
-    async send(m) {
-      try {
-        const res = await post("https://api.resend.com/emails", { authorization: `Bearer ${apiKey}`, "idempotency-key": m.idempotencyKey }, { from, to: [m.to], subject: m.subject, html: m.html, text: m.text });
-        return await httpResult(res, "id");
-      } catch (e) {
-        return { ok: false, retryable: true, error: `network: ${(e as Error).message}`.slice(0, 200) };
-      }
-    },
+    host: u.hostname, port, secure, requireTLS: !secure,
+    // SNI name for certificate checks (Node refuses an IP address here, so only for host names)
+    tls: { minVersion: "TLSv1.2" as const, ...(isIP(u.hostname) ? {} : { servername: u.hostname }), ...(selfSigned ? { rejectUnauthorized: false } : {}) },
+    auth: u.username ? { user: decodeURIComponent(u.username), pass: decodeURIComponent(u.password).replace(/\s+/g, "") } : undefined,
+    connectionTimeout: TIMEOUT_MS, greetingTimeout: TIMEOUT_MS, socketTimeout: TIMEOUT_MS * 2,
   };
 }
 
-export function brevoProvider(apiKey: string, from: string, perDay: number, perMinute: number): EmailProvider {
-  const sender = parseFrom(from);
-  return {
-    name: "brevo",
-    perDay,
-    perMinute,
-    async send(m) {
-      try {
-        const res = await post("https://api.brevo.com/v3/smtp/email", { "api-key": apiKey, accept: "application/json" }, {
-          sender, to: [{ email: m.to }], subject: m.subject, htmlContent: m.html, textContent: m.text, headers: { "X-Idempotency-Key": m.idempotencyKey },
-        });
-        return await httpResult(res, "messageId");
-      } catch (e) {
-        return { ok: false, retryable: true, error: `network: ${(e as Error).message}`.slice(0, 200) };
-      }
-    },
-  };
+/** What an SMTP error means for the queue. Gmail codes: 535 5.7.8 bad login, 534 5.7.9 app password needed,
+ *  550 5.4.5 / 421 4.7.0 daily or rate limit, 550 5.1.1 no such mailbox, 4xx = try again later. */
+export function classifySmtpError(e: { code?: string; responseCode?: number; message?: string; response?: string }): { category: SmtpFailure; retryable: boolean; quota: boolean; error: string } {
+  const code = e.responseCode ?? 0;
+  const text = `${e.response ?? ""} ${e.message ?? ""}`;
+  const short = (e.response ?? e.message ?? "smtp error").replace(/\s+/g, " ").slice(0, 160);
+  if (e.code === "EAUTH" || code === 535 || code === 534 || /5\.7\.(8|9|0)\b.*(auth|password|credential)|username and password/i.test(text))
+    return { category: "auth", retryable: true, quota: false, error: `SMTP login failed (${code || e.code}): ${short}` }; // retried slowly: an admin can fix the password
+  if (/5\.4\.5|quota|sending limit|daily user|too many|rate limit|4\.7\.0|try again later/i.test(text) || code === 421 || code === 452 || code === 454)
+    return { category: "quota", retryable: true, quota: true, error: `SMTP limit reached (${code}): ${short}` };
+  if (!code || ["ECONNECTION", "ETIMEDOUT", "ESOCKET", "EDNS", "ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "ETLS"].includes(e.code ?? ""))
+    return { category: "connection", retryable: true, quota: false, error: `SMTP connection failed (${e.code ?? "no reply"}): ${short}` };
+  if (code >= 400 && code < 500) return { category: "temporary", retryable: true, quota: false, error: `SMTP temporary failure (${code}): ${short}` };
+  return { category: "rejected", retryable: false, quota: false, error: `SMTP rejected the message (${code}): ${short}` };
 }
 
-export function smtpProvider(url: string, from: string, perDay: number, perMinute: number): EmailProvider {
-  let transport: Promise<{ sendMail(o: Record<string, unknown>): Promise<{ messageId?: string }> }> | null = null;
+type Transport = { sendMail(o: Record<string, unknown>): Promise<{ messageId?: string; response?: string; accepted?: unknown[]; rejected?: unknown[] }> };
+
+export function smtpProvider(url: string, from: string, perDay: number, perMinute: number, transportFactory?: () => Promise<Transport>): EmailProvider {
+  let transport: Promise<Transport> | null = null;
   const get = () =>
-    (transport ??= import("nodemailer").then((nm) => {
-      const u = new URL(url); // smtps://user:pass@host:465 or smtp://user:pass@host:587
-      const secure = u.protocol === "smtps:";
-      return nm.createTransport({
-        host: u.hostname, port: Number(u.port) || (secure ? 465 : 587), secure,
-        auth: u.username ? { user: decodeURIComponent(u.username), pass: decodeURIComponent(u.password) } : undefined,
-        pool: true, maxConnections: 3, connectionTimeout: TIMEOUT_MS, greetingTimeout: TIMEOUT_MS, socketTimeout: TIMEOUT_MS * 2,
-      }) as unknown as { sendMail(o: Record<string, unknown>): Promise<{ messageId?: string }> };
-    }));
+    (transport ??= transportFactory?.() ?? import("nodemailer").then((nm) => nm.createTransport({ ...smtpOptions(url), pool: true, maxConnections: 3, maxMessages: 100 }) as unknown as Transport));
   return {
     name: "smtp",
     perDay,
     perMinute,
     async send(m) {
+      const t = Date.now();
       try {
-        const info = await (await get()).sendMail({ from, to: m.to, subject: m.subject, html: m.html, text: m.text, messageId: undefined, headers: { "X-Entity-Ref-ID": m.idempotencyKey } });
-        return { ok: true, id: String(info.messageId ?? "") };
+        const info = await (await get()).sendMail({ from, to: m.to, subject: m.subject, html: m.html, text: m.text, headers: { "X-Entity-Ref-ID": m.idempotencyKey } });
+        if (info.rejected?.length) return { ok: false, retryable: false, category: "rejected", error: "SMTP rejected the recipient", ms: Date.now() - t };
+        return { ok: true, id: String(info.messageId ?? ""), response: String(info.response ?? "").slice(0, 80), ms: Date.now() - t };
       } catch (e) {
-        const err = e as { responseCode?: number; message?: string };
-        const code = err.responseCode ?? 0;
-        const msg = String(err.message ?? "smtp error").slice(0, 200);
-        // Gmail: "550 5.4.5 Daily user sending quota exceeded"; 4xx replies are temporary by definition
-        const quota = /quota|daily|too many|rate/i.test(msg);
-        return { ok: false, retryable: quota || code === 0 || (code >= 400 && code < 500), error: `SMTP ${code || "connection"}: ${msg}`, quotaExceeded: quota };
+        const c = classifySmtpError(e as never);
+        if (c.category === "connection" || c.category === "auth") transport = null; // reconnect next time
+        return { ok: false, retryable: c.retryable, error: c.error, quotaExceeded: c.quota, category: c.category, ms: Date.now() - t };
       }
     },
   };
@@ -138,10 +102,10 @@ export function mockProvider(opts: { perDay?: number; perMinute?: number; latenc
     perMinute: opts.perMinute ?? 100_000,
     async send(m) {
       if (opts.latencyMs) await new Promise((r) => setTimeout(r, opts.latencyMs));
-      if (opts.failRate && Math.random() < opts.failRate) return { ok: false, retryable: true, error: "mock: simulated failure" };
+      if (opts.failRate && Math.random() < opts.failRate) return { ok: false, retryable: true, category: "temporary", error: "mock: simulated failure" };
       mockOutbox.push({ to: m.to, subject: m.subject, text: m.text, at: Date.now() });
       if (mockOutbox.length > 5000) mockOutbox.splice(0, mockOutbox.length - 5000);
-      return { ok: true, id: `mock-${m.idempotencyKey}` };
+      return { ok: true, id: `mock-${m.idempotencyKey}`, response: "250 mock accepted", ms: opts.latencyMs ?? 0 };
     },
   };
 }
@@ -150,25 +114,20 @@ export function emailFrom(env: NodeJS.ProcessEnv = process.env): string {
   return env.EMAIL_FROM?.trim() || "BEAST FEAST <no-reply@example.com>";
 }
 
-/** Providers in the configured order. Providers missing their credentials are skipped (and named in `missing`). */
+/** Providers in the configured order (SMTP only, or mock). Missing settings are named in `missing`. */
 export function providersFromEnv(env: NodeJS.ProcessEnv = process.env): { providers: EmailProvider[]; missing: string[] } {
   const order = (env.EMAIL_PROVIDERS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   const from = emailFrom(env);
   const providers: EmailProvider[] = [];
   const missing: string[] = [];
   for (const p of order) {
-    if (p === "resend") {
-      if (env.RESEND_API_KEY) providers.push(resendProvider(env.RESEND_API_KEY, from, num(env.RESEND_PER_DAY, 100), num(env.RESEND_PER_MINUTE, 100)));
-      else missing.push("RESEND_API_KEY");
-    } else if (p === "brevo") {
-      if (env.BREVO_API_KEY) providers.push(brevoProvider(env.BREVO_API_KEY, from, num(env.BREVO_PER_DAY, 300), num(env.BREVO_PER_MINUTE, 60)));
-      else missing.push("BREVO_API_KEY");
-    } else if (p === "smtp") {
-      if (env.SMTP_URL) providers.push(smtpProvider(env.SMTP_URL, from, num(env.SMTP_PER_DAY, 500), num(env.SMTP_PER_MINUTE, 20)));
+    if (p === "smtp") {
+      if (env.SMTP_URL) providers.push(smtpProvider(env.SMTP_URL, from, num(env.SMTP_PER_DAY, 450), num(env.SMTP_PER_MINUTE, 20)));
       else missing.push("SMTP_URL");
     } else if (p === "mock") {
       providers.push(mockProvider({ latencyMs: num(env.EMAIL_MOCK_LATENCY_MS, 0), failRate: num(env.EMAIL_MOCK_FAIL_RATE, 0) }));
-    } else missing.push(`unknown provider "${p}"`);
+    } else missing.push(`unsupported provider "${p}" (only smtp is used)`);
   }
+  if (!env.EMAIL_FROM?.trim() && order.includes("smtp")) missing.push("EMAIL_FROM");
   return { providers, missing };
 }
