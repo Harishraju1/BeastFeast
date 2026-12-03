@@ -40,8 +40,10 @@ interface AppState {
   history: Record<string, { past: Project[]; future: Project[] }>;
 
   init(): Promise<void>;
-  signIn(email: string, password: string): Promise<void>;
-  signUp(input: SignUpInput): Promise<void>;
+  /** NIAT ID + password */
+  signIn(niatId: string, password: string): Promise<void>;
+  /** local mode only: the first account on this browser */
+  setupDevice(input: SignUpInput): Promise<void>;
   signOut(): Promise<void>;
   refreshUser(): Promise<void>;
 
@@ -147,14 +149,14 @@ export const useApp = create<AppState>((set, get) => ({
       }
     } else set({ user: null, ready: true, content });
   },
-  async signIn(email, password) {
+  async signIn(niatId, password) {
     const be = await getBackend();
-    await be.signIn(email, password);
+    await be.signIn(niatId, password);
     await get().init();
   },
-  async signUp(input) {
+  async setupDevice(input) {
     const be = await getBackend();
-    await be.signUp(input);
+    await be.setupDevice(input);
     await get().init();
   },
   async signOut() {

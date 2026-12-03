@@ -7,7 +7,7 @@ import { type SupabaseClient, createClient } from "@supabase/supabase-js";
 import { createBrowserClient } from "@supabase/ssr";
 import type { Profile, Project } from "@/lib/types";
 import type { TrackDef } from "@/lib/sim/types";
-import { type AdminContent, type Backend, type LearningActivityKind, type Progress, type QuizAttempt, type RoleAuditEntry, type StaffAccount, type XpConfig, type XpEvent, type XpEventType, LEADERBOARD_MIN_XP, type RankEvent, defaultXpConfig, type SignUpInput, type PrivateDetails, type AdminUserQuery, type AdminUserRow, type NiatReviewRow, type StreakInfo } from "./types";
+import { type AdminContent, type Backend, type LearningActivityKind, type Progress, type QuizAttempt, type RoleAuditEntry, type StaffAccount, type XpConfig, type XpEvent, type XpEventType, LEADERBOARD_MIN_XP, type RankEvent, defaultXpConfig, type NewAccountInput, type PrivateDetails, type AdminUserQuery, type AdminUserRow, type NiatReviewRow, type StreakInfo } from "./types";
 import { computeStreak } from "@/lib/streak";
 import type { Video } from "./types";
 import { type UploadOptions, storageName, xhrUpload } from "@/lib/video/upload";
@@ -50,48 +50,23 @@ function check<T>(res: { data: T; error: { message: string } | null }): T {
   return res.data;
 }
 
-import { EMAIL_LIMIT_REACHED, SIGNIN_NETWORK_LIMIT, TEMPORARILY_UNAVAILABLE, emailRecentlySent } from "@/lib/messages";
-import { EmailPendingError, authApi, forgetRequestId, stickyRequestId } from "@/lib/auth/clientAuthApi";
+import { EMAIL_LIMIT_REACHED, TEMPORARILY_UNAVAILABLE } from "@/lib/messages";
 import { instrumentedFetch, setMetricsSink } from "@/lib/net/resilientFetch";
 
-/** true when this deployment answers the server sign-up routes (checked once per page load) */
-let serverAuthProbe: Promise<boolean> | null = null;
-function serverAuthAvailable(): Promise<boolean> {
-  return (serverAuthProbe ??= fetch("/api/auth/email-status?id=00000000-0000-4000-8000-000000000000", { cache: "no-store" })
-    .then((r) => r.status !== 501 && r.status !== 404)
-    .catch(() => false));
-}
 export { EMAIL_LIMIT_REACHED, TEMPORARILY_UNAVAILABLE };
 
-/**
- * One email of each kind per address per device per minute: double clicks, impatient retries and
- * "sign up again" never spend the club's email allowance twice. The server keeps its own limits as well.
- */
-const EMAIL_COOLDOWN_S = 60;
-function emailGuard(kind: "signup" | "reset", email: string) {
-  if (typeof window === "undefined") return { check() {}, mark() {} };
-  const key = `bf.emailSent.${kind}.${email.trim().toLowerCase()}`;
-  return {
-    check() {
-      let at = 0;
-      try {
-        at = Number(localStorage.getItem(key) ?? 0);
-      } catch {
-        /* storage blocked: rely on the server limits */
-      }
-      const ago = (Date.now() - at) / 1000;
-      if (at && ago < EMAIL_COOLDOWN_S) throw new Error(emailRecentlySent(ago));
-    },
-    mark() {
-      try {
-        localStorage.setItem(key, String(Date.now()));
-      } catch {
-        /* ignore */
-      }
-    },
-  };
+/** POST/PATCH/GET to one of this site's own API routes; resolves with the parsed JSON body or throws its message. */
+async function siteApi<T = Record<string, unknown>>(path: string, method: "GET" | "POST" | "PATCH", body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, { method, credentials: "same-origin", cache: "no-store", headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
+  } catch {
+    throw new Error("Network connection failed. Check your internet connection and try again.");
+  }
+  const b = (await res.json().catch(() => ({}))) as { message?: string };
+  if (!res.ok) throw new Error(b.message || TEMPORARILY_UNAVAILABLE);
+  return b as T;
 }
-const authRedirect = (path: string) => (typeof window === "undefined" ? undefined : `${window.location.origin}${path}`);
 
 /**
  * Messages raised by our database functions are written for users and pass through; known low-level ones
@@ -142,10 +117,6 @@ export class SupabaseBackend implements Backend {
     this.sb = typeof window === "undefined" ? createClient(url, anonKey, { auth: { persistSession: false } }) : createBrowserClient(url, anonKey, { global: { fetch: instrumentedFetch } });
     if (typeof window !== "undefined") {
       setMetricsSink(this.url, this.anonKey, async () => (await this.sb.auth.getSession()).data.session?.access_token ?? null);
-      // a password-reset link that lands anywhere other than /reset-password still ends up on the reset form
-      this.sb.auth.onAuthStateChange((event) => {
-        if (event === "PASSWORD_RECOVERY" && window.location.pathname !== "/reset-password") window.location.assign("/reset-password");
-      });
     }
   }
 
@@ -160,119 +131,40 @@ export class SupabaseBackend implements Backend {
     const row = check(await this.sb.from("profiles").select("*").eq("id", id).maybeSingle());
     return row ? toProfile(row as ProfileRow) : null;
   }
-  async signUp(input: SignUpInput) {
-    // Server sign-up first: per-account limits, idempotency and the app's own email queue (see serverAuth.ts).
-    if (typeof window !== "undefined") {
-      const payload = { name: input.name.trim(), email: input.email.trim().toLowerCase(), password: input.password, phone: input.phone, niatId: input.niatId, campus: input.campus.trim() };
-      const requestId = stickyRequestId("signup", payload);
-      for (let attempt = 0; attempt < 6; attempt++) {
-        const r = await authApi("/api/auth/signup", { requestId, ...payload });
-        if (!r) break; // not configured on this deployment: direct sign-up below
-        const b = r.body;
-        if (b.status === "processing") {
-          await new Promise((ok) => setTimeout(ok, 1500));
-          continue;
-        }
-        if (b.status === "verification_queued" || b.status === "pending_verification") {
-          throw new EmailPendingError(b.status === "verification_queued" ? "Check your email to confirm your account, then sign in." : "Check your email to confirm your account — a confirmation link is on its way.", b.requestId ?? null, payload.email);
-        }
-        if (b.field === "requestId" || b.status === "temporary_error") forgetRequestId("signup", payload);
-        throw new Error(b.message || TEMPORARILY_UNAVAILABLE);
-      }
-      if (await serverAuthAvailable()) throw new Error("Sign-up is busy right now. Please try again in a moment — your details are still filled in.");
-    }
-    const guard = emailGuard("signup", input.email);
-    guard.check();
-    const res = await this.sb.auth.signUp({ email: input.email.trim(), password: input.password, options: { emailRedirectTo: authRedirect("/login?confirmed=1"), data: { name: input.name.trim(), phone: input.phone, niat_id: input.niatId, campus: input.campus.trim() } } });
-    if (res.error) {
-      // the database trigger rejects invalid or duplicate NIAT IDs / phones; Auth reports that generically
-      if (/database error/i.test(res.error.message)) throw new Error("We couldn't create the account. Check your NIAT Student ID, campus name and mobile number — the NIAT ID may already be registered.");
-      if (/already registered|already been registered/i.test(res.error.message)) throw new Error("An account with this email already exists. Sign in instead.");
-      throw new Error(friendlyError(res.error.message));
-    }
-    // an already-confirmed address comes back with no identities and no email is sent
-    if (res.data.user && Array.isArray(res.data.user.identities) && res.data.user.identities.length === 0) throw new Error("An account with this email already exists. Sign in instead (or use “Forgot password?”).");
-    if (!res.data.session) {
-      guard.mark();
-      throw new Error("Check your email to confirm your account, then sign in.");
-    }
+  async needsSetup() {
+    return false; // cloud accounts are created by administrators
+  }
+  async setupDevice(): Promise<Profile> {
+    throw new Error("Accounts are created by the administrators. Please contact the administrator.");
+  }
+  async signIn(niatId: string, password: string) {
+    // the server checks the NIAT ID and password and sets the session cookies on its response
+    await siteApi("/api/auth/login", "POST", { niatId, password });
+    // pick up the session the server just stored in the cookies
+    const { data } = await this.sb.auth.refreshSession();
+    if (!data.session) await this.sb.auth.getSession();
     const p = await this.currentUser();
-    if (!p) throw new Error("Your account was created, but your profile isn't ready yet. Please sign in again in a minute.");
+    if (!p) throw new Error("Signed in, but your profile could not be loaded. Please try again.");
     return p;
   }
-  async signIn(email: string, password: string) {
-    const res = await this.sb.auth.signInWithPassword({ email, password });
-    if (res.error) {
-      if (/invalid login credentials/i.test(res.error.message)) throw new Error("Incorrect email or password.");
-      if (/email not confirmed/i.test(res.error.message)) throw new Error("EMAIL_NOT_CONFIRMED: Confirm your email first — open the link we sent you (check spam too), then sign in.");
-      if (/rate limit|too many requests/i.test(res.error.message) && !/email/i.test(res.error.message)) throw new Error(SIGNIN_NETWORK_LIMIT);
-      throw new Error(friendlyError(res.error.message));
-    }
-    const p = await this.currentUser();
-    if (!p) throw new Error("No profile found for this account.");
-    return p;
+  async adminCreateAccount(input: NewAccountInput) {
+    const r = await siteApi<{ userId?: string; message: string }>("/api/admin/accounts", "POST", input);
+    return { userId: r.userId, message: r.message };
+  }
+  async adminAccountAction(userId: string, action: "reset_password" | "deactivate" | "activate", password?: string) {
+    const r = await siteApi<{ message: string }>("/api/admin/accounts", "PATCH", { userId, action, ...(password !== undefined ? { password } : {}) });
+    return r.message;
+  }
+  async adminNiatAvailable(niatId: string) {
+    const r = await siteApi<{ available: boolean }>(`/api/admin/accounts?niat=${encodeURIComponent(niatId)}`, "GET");
+    return r.available;
   }
   async signOut() {
     await this.sb.auth.signOut();
   }
-  async requestPasswordReset(email: string) {
-    const r = typeof window !== "undefined" ? await authApi("/api/auth/password-reset", { email: email.trim().toLowerCase() }) : null;
-    if (r) {
-      if (r.http === 202 || r.body.status === "reset_queued") return;
-      throw new Error(r.body.message || TEMPORARILY_UNAVAILABLE);
-    }
-    const guard = emailGuard("reset", email);
-    guard.check();
-    const redirectTo = `${window.location.origin}/reset-password`;
-    const { error } = await this.sb.auth.resetPasswordForEmail(email.trim(), { redirectTo });
-    if (!error) return guard.mark();
-    if (/over_email_send_rate_limit|email rate limit/i.test(error.message)) throw new Error(EMAIL_LIMIT_REACHED);
-    if (/rate limit|security purposes|only request this/i.test(error.message)) throw new Error("A reset link was sent recently. Please wait a minute before asking for another.");
-    if (/invalid.*email|validate email/i.test(error.message)) throw new Error("Enter a valid email address.");
-    throw new Error(friendlyError(error.message));
-  }
-  async resendConfirmation(email: string): Promise<{ requestId?: string } | void> {
-    const r = typeof window !== "undefined" ? await authApi("/api/auth/resend", { email: email.trim().toLowerCase(), requestId: crypto.randomUUID() }) : null;
-    if (r) {
-      if (r.http === 202) return { requestId: r.body.requestId };
-      throw new Error(r.body.message || TEMPORARILY_UNAVAILABLE);
-    }
-    const guard = emailGuard("signup", email);
-    guard.check();
-    const { error } = await this.sb.auth.resend({ type: "signup", email: email.trim(), options: { emailRedirectTo: authRedirect("/login?confirmed=1") } });
-    if (!error) return guard.mark();
-    if (/over_email_send_rate_limit|email rate limit/i.test(error.message)) throw new Error(EMAIL_LIMIT_REACHED);
-    if (/rate limit|security purposes|only request this/i.test(error.message)) throw new Error("A confirmation email was sent recently. Please wait a minute before asking for another.");
-    if (/already confirmed|already registered/i.test(error.message)) throw new Error("This email is already confirmed — you can sign in.");
-    throw new Error(friendlyError(error.message));
-  }
   async simHeartbeat(p: { id: string; mode: string; ended: boolean; fpsAvg: number | null; fpsMin: number | null; errors: number; heapMb: number | null }) {
     if (!(await this.sb.auth.getSession()).data.session) return; // signed-out visitors are not counted
     await this.sb.rpc("sim_heartbeat", { p_id: p.id, p_mode: p.mode, p_fps_avg: p.fpsAvg, p_fps_min: p.fpsMin, p_errors: p.errors, p_heap_mb: p.heapMb, p_ended: p.ended });
-  }
-  async verifyEmailLink(tokenHash: string, type: "signup" | "magiclink" | "recovery") {
-    const { error } = await this.sb.auth.verifyOtp({ token_hash: tokenHash, type });
-    void this.sb.rpc("record_verify_event", { p_ok: !error, p_detail: error ? error.message.slice(0, 80) : type }).then(() => {}, () => {});
-    if (!error) return;
-    if (/expired|invalid|not found|already/i.test(error.message)) throw new Error("This link has expired or was already used. Request a new one from the sign-in page.");
-    throw new Error(friendlyError(error.message));
-  }
-  async signInWithGoogle(next: string) {
-    const { error } = await this.sb.auth.signInWithOAuth({ provider: "google", options: { redirectTo: authRedirect(`/login?oauth=1&next=${encodeURIComponent(next)}`) } });
-    if (error) throw new Error(/provider is not enabled|unsupported provider/i.test(error.message) ? "Google sign-in is not switched on for this site yet. Use your email and password." : friendlyError(error.message));
-  }
-  async updatePassword(newPassword: string) {
-    const { error } = await this.sb.auth.updateUser({ password: newPassword });
-    if (!error) return;
-    if (/different from the old/i.test(error.message)) throw new Error("Choose a password different from your old one.");
-    if (/session|not authenticated|jwt/i.test(error.message)) throw new Error("Your reset link has expired. Request a new one.");
-    if (/weak|at least/i.test(error.message)) throw new Error("That password is too weak. Use at least 8 characters with letters and a number.");
-    throw new Error(friendlyError(error.message));
-  }
-  async hasRecoverySession() {
-    // getSession() waits until the client has exchanged the ?code= from the reset link for a session
-    const { data } = await this.sb.auth.getSession();
-    return !!data.session;
   }
   async updateProfile(p: Partial<Profile> & { id: string }) {
     // name and campus only — the avatar goes through /api/avatar, IDs through complete_my_details()
@@ -369,14 +261,14 @@ export class SupabaseBackend implements Backend {
     // admin_set_role() checks the caller is the Super Admin, protects super_admin accounts and writes the audit log
     check(await this.sb.rpc("admin_set_role", { p_user: userId, p_role: role, p_note: note ?? null }));
   }
-  async findUserByEmail(email: string): Promise<StaffAccount | null> {
-    const rows = check(await this.sb.rpc("admin_find_user", { p_email: email })) as { id: string; name: string; email: string; role: Profile["role"]; created_at: string }[];
+  async findUserByNiat(niatId: string): Promise<StaffAccount | null> {
+    const rows = check(await this.sb.rpc("admin_find_user_by_niat", { p_niat: niatId })) as { id: string; name: string; niat_id: string | null; role: Profile["role"]; created_at: string }[];
     const r = rows?.[0];
-    return r ? { id: r.id, name: r.name, email: r.email, role: r.role, createdAt: r.created_at } : null;
+    return r ? { id: r.id, name: r.name, niatId: r.niat_id, role: r.role, createdAt: r.created_at } : null;
   }
   async listStaff(): Promise<StaffAccount[]> {
-    const rows = check(await this.sb.rpc("admin_list_staff")) as { id: string; name: string; email: string; role: Profile["role"]; created_at: string }[];
-    return rows.map((r) => ({ id: r.id, name: r.name, email: r.email, role: r.role, createdAt: r.created_at }));
+    const rows = check(await this.sb.rpc("admin_list_staff")) as { id: string; name: string; niat_id?: string | null; role: Profile["role"]; created_at: string }[];
+    return rows.map((r) => ({ id: r.id, name: r.name, niatId: r.niat_id ?? null, role: r.role, createdAt: r.created_at }));
   }
   async listRoleAudit(): Promise<RoleAuditEntry[]> {
     const rows = check(await this.sb.from("role_audit_log").select("*").order("at", { ascending: false }).limit(200)) as Record<string, unknown>[];
