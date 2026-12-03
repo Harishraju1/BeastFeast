@@ -1,9 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, Eye, EyeOff, IdCard, KeyRound, Loader2, Phone, Power, Search, X } from "lucide-react";
-import { CreateAccount } from "@/components/admin/CreateAccount";
-import { useApp } from "@/lib/store/app";
-import { passwordRuleError } from "@/lib/auth/niatAuth";
+import { ChevronLeft, ChevronRight, Download, IdCard, Loader2, Mail, Phone, Search, X } from "lucide-react";
 import { getBackend } from "@/lib/data";
 import type { AccountStatus, AdminUserQuery, AdminUserRow, NiatReviewIssue, NiatReviewRow, RankEvent, XpEvent } from "@/lib/data/types";
 import type { Profile } from "@/lib/types";
@@ -16,7 +13,7 @@ import { CAMPUS_PLACEHOLDER, campusError, formatIndianMobile, niatIdError, norma
 import { describeXp } from "@/components/xp/XpHistory";
 
 const PAGE = 20;
-const STATUS_LABEL: Record<AccountStatus, string> = { active: "Active", unconfirmed: "Not activated", suspended: "Deactivated" };
+const STATUS_LABEL: Record<AccountStatus, string> = { active: "Active", unconfirmed: "Email not confirmed", suspended: "Suspended" };
 const date = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" }) : "—");
 const ISSUE_LABEL: Record<NiatReviewIssue, string> = {
   missing: "No NIAT ID on record",
@@ -102,8 +99,8 @@ export function UserManagement() {
         all.push(...r.rows);
         if (r.rows.length < 100 || all.length >= r.total) break;
       }
-      const head = ["Name", "Mobile", "NIAT ID", "Earlier ID", "Campus", "Role", "Status", "Rank", "Lifetime XP", "Registered"];
-      const lines = [head.join(","), ...all.map((u) => [u.name, u.phone ?? "", u.niatId ?? "", u.legacyStudentId ?? "", u.campus, ROLE_LABEL[u.role], STATUS_LABEL[u.status], rankByLevel(u.rankLevel).name, u.xp, u.createdAt.slice(0, 10)].map(csvCell).join(","))];
+      const head = ["Name", "Email", "Mobile", "NIAT ID", "Earlier ID", "Campus", "Role", "Status", "Rank", "Lifetime XP", "Registered"];
+      const lines = [head.join(","), ...all.map((u) => [u.name, u.email, u.phone ?? "", u.niatId ?? "", u.legacyStudentId ?? "", u.campus, ROLE_LABEL[u.role], STATUS_LABEL[u.status], rankByLevel(u.rankLevel).name, u.xp, u.createdAt.slice(0, 10)].map(csvCell).join(","))];
       const url = URL.createObjectURL(new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
       const a = document.createElement("a");
       a.href = url;
@@ -124,13 +121,11 @@ export function UserManagement() {
   const pages = Math.max(1, Math.ceil(total / PAGE));
 
   return (
-    <div className="space-y-4">
-    <CreateAccount onCreated={() => void load()} />
     <Panel title={`User management (${total})`} bodyClass="p-0">
       <div className="grid gap-2 border-b border-line p-3 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr_1fr_auto]">
         <label className="relative block">
           <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-dim" />
-          <input className="bf-input !pl-8" placeholder="NIAT ID, name, campus or phone…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search users" />
+          <input className="bf-input !pl-8" placeholder="Name, email, NIAT ID, campus or phone…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search users" />
         </label>
         <select className="bf-input" value={role} onChange={(e) => { setRole(e.target.value as Profile["role"] | ""); setPage(0); }} aria-label="Role">
           <option value="">All roles</option>
@@ -165,8 +160,8 @@ export function UserManagement() {
               <table className="w-full">
                 <tbody>
                   {review.map((r) => (
-                    <tr key={r.id} className="cursor-pointer border-t border-line hover:bg-panel2" onClick={() => { setQ(r.niatId ?? r.name); setShowReview(false); }}>
-                      <td className="px-2 py-1">{r.name}</td>
+                    <tr key={r.id} className="cursor-pointer border-t border-line hover:bg-panel2" onClick={() => { setQ(r.email); setShowReview(false); }}>
+                      <td className="px-2 py-1">{r.name}<div className="break-all text-dim">{r.email}</div></td>
                       <td className="px-2 py-1 font-mono">{r.niatId ?? r.legacyStudentId ?? "—"}</td>
                       <td className="px-2 py-1">{r.campus || <span className="text-dim">no campus</span>}</td>
                       <td className="px-2 py-1 text-warn">{ISSUE_LABEL[r.issue]}</td>
@@ -202,6 +197,7 @@ export function UserManagement() {
                   </span>
                 </td>
                 <td className="px-3 py-2 text-xs">
+                  <div className="break-all text-text">{u.email}</div>
                   <div className="font-mono text-muted">{formatIndianMobile(u.phone)}</div>
                 </td>
                 <td className="px-3 py-2 font-mono text-xs">{u.niatId ?? <span className="text-dim" title="Earlier student ID">{u.legacyStudentId ? `${u.legacyStudentId} (legacy)` : "—"}</span>}</td>
@@ -226,71 +222,6 @@ export function UserManagement() {
       </div>
       {open && <UserDetail user={open} onClose={() => setOpen(null)} onChanged={(u) => { setOpen(u); setRows((rs) => rs.map((x) => (x.id === u.id ? u : x))); }} />}
     </Panel>
-    </div>
-  );
-}
-
-/** Reset password / deactivate / activate — enforced again on the server (/api/admin/accounts) and logged. */
-function AccountActions({ user, onChanged }: { user: AdminUserRow; onChanged: (u: AdminUserRow) => void }) {
-  const { user: me, toast } = useApp();
-  const [pw, setPw] = useState("");
-  const [showPw, setShowPw] = useState(false);
-  const [busy, setBusy] = useState<"" | "reset" | "status">("");
-  const [msg, setMsg] = useState<string | null>(null);
-  const protectedAccount = user.role === "super_admin" && user.id !== me?.id;
-  const adminByAdmin = user.role === "admin" && me?.role !== "super_admin" && user.id !== me?.id;
-  if (protectedAccount || adminByAdmin) return <p className="mt-6 text-xs text-muted">{protectedAccount ? "The Super Admin account is protected." : "Only the Super Admin can manage administrator accounts."}</p>;
-  const reset = async () => {
-    const e = passwordRuleError(pw);
-    if (e) return setMsg(e);
-    if (!window.confirm(`Set a new password for ${user.name} (${user.niatId ?? "no NIAT ID"})? They will be signed out everywhere.`)) return;
-    setBusy("reset");
-    setMsg(null);
-    try {
-      const m = await (await getBackend()).adminAccountAction(user.id, "reset_password", pw);
-      setMsg(`${m} New password: ${pw} — give it to the student in person.`);
-      setPw("");
-    } catch (x) {
-      setMsg((x as Error).message);
-    } finally {
-      setBusy("");
-    }
-  };
-  const toggle = async () => {
-    const deactivate = user.status !== "suspended";
-    if (deactivate && !window.confirm(`Deactivate ${user.name}? They are signed out and cannot sign in until an administrator activates the account again. Their data is kept.`)) return;
-    setBusy("status");
-    setMsg(null);
-    try {
-      const m = await (await getBackend()).adminAccountAction(user.id, deactivate ? "deactivate" : "activate");
-      onChanged({ ...user, status: deactivate ? "suspended" : "active" });
-      toast("success", m);
-    } catch (x) {
-      setMsg((x as Error).message);
-    } finally {
-      setBusy("");
-    }
-  };
-  return (
-    <div className="mt-6 space-y-2" data-testid="account-actions">
-      <h3 className="bf-label">Account</h3>
-      <div className="flex gap-1">
-        <div className="relative flex-1">
-          <input className="bf-input pr-8 font-mono" type={showPw ? "text" : "password"} placeholder="New password" value={pw} maxLength={72} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" aria-label="New password" />
-          <button type="button" className="absolute right-1 top-1/2 -translate-y-1/2 p-1 text-muted" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? "Hide password" : "Show password"}>{showPw ? <EyeOff size={14} /> : <Eye size={14} />}</button>
-        </div>
-        <Button size="sm" onClick={() => void reset()} disabled={!pw || busy !== ""}>{busy === "reset" ? <Loader2 size={13} className="animate-spin" /> : <KeyRound size={13} />} Reset password</Button>
-      </div>
-      {user.id !== me?.id && (
-        <Button size="sm" variant={user.status === "suspended" ? "primary" : "danger"} onClick={() => void toggle()} disabled={busy !== ""}>
-          {busy === "status" ? <Loader2 size={13} className="animate-spin" /> : <Power size={13} />} {user.status === "suspended" ? "Activate account" : user.status === "unconfirmed" ? "Deactivate (not yet activated)" : "Deactivate account"}
-        </Button>
-      )}
-      {user.status === "unconfirmed" && user.id !== me?.id && (
-        <Button size="sm" variant="primary" disabled={busy !== ""} onClick={() => void (async () => { setBusy("status"); try { toast("success", await (await getBackend()).adminAccountAction(user.id, "activate")); onChanged({ ...user, status: "active" }); } catch (x) { setMsg((x as Error).message); } finally { setBusy(""); } })()}>Activate account</Button>
-      )}
-      {msg && <p role="status" className="text-xs text-muted">{msg}</p>}
-    </div>
   );
 }
 
@@ -356,6 +287,7 @@ function UserDetail({ user, onClose, onChanged }: { user: AdminUserRow; onClose:
           <button onClick={onClose} className="rounded p-1 text-muted hover:text-text" aria-label="Close"><X size={18} /></button>
         </div>
         <dl className="mt-5 grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 text-sm">
+          <dt className="bf-label">Email</dt><dd className="break-all"><a className="inline-flex items-center gap-1 hover:underline" href={`mailto:${user.email}`}><Mail size={12} />{user.email}</a></dd>
           <dt className="bf-label">Mobile</dt><dd>{user.phone ? <a className="inline-flex items-center gap-1 font-mono hover:underline" href={`tel:${user.phone}`}><Phone size={12} />{formatIndianMobile(user.phone)}</a> : "—"}</dd>
           <dt className="bf-label">NIAT ID</dt>
           <dd className="font-mono">
@@ -381,7 +313,6 @@ function UserDetail({ user, onClose, onChanged }: { user: AdminUserRow; onClose:
           <dt className="bf-label">Registered</dt><dd>{date(user.createdAt)}</dd>
           <dt className="bf-label">Last sign-in</dt><dd>{date(user.lastSignInAt)}</dd>
         </dl>
-        <AccountActions user={user} onChanged={onChanged} />
         <h3 className="bf-label mb-2 mt-6">Recent XP transactions</h3>
         {events === null ? <div className="text-sm text-muted">Loading…</div> : events.length === 0 ? <div className="text-sm text-muted">No XP yet.</div> : (
           <ul className="divide-y divide-line text-sm">
