@@ -3,7 +3,6 @@ import { VideoManager } from "@/components/admin/VideoManager";
 import { useEffect, useMemo, useState } from "react";
 import { Monitoring } from "@/components/admin/Monitoring";
 import { EventCapacity } from "@/components/admin/EventCapacity";
-import { SmtpMonitoring } from "@/components/admin/SmtpMonitoring";
 import { RequireAuth } from "@/components/shell/AppShell";
 import { Badge, Button, Field, PageHeader, Panel, Tabs } from "@/components/ui";
 import { useApp } from "@/lib/store/app";
@@ -18,7 +17,7 @@ import { XpRulesEditor } from "@/components/admin/XpRulesEditor";
 import { UserManagement } from "@/components/admin/UserManagement";
 import { ROLE_LABEL, isStaff } from "@/lib/roles";
 
-type Tab = "users" | "admins" | "xp" | "components" | "learning" | "videos" | "missions" | "announcements" | "competitions" | "featured" | "analytics" | "monitoring" | "capacity" | "smtp";
+type Tab = "users" | "admins" | "xp" | "components" | "learning" | "videos" | "missions" | "announcements" | "competitions" | "featured" | "analytics" | "monitoring" | "capacity";
 const rid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 9)}`;
 
 function Components() {
@@ -270,7 +269,7 @@ function Inner() {
     <div className="mx-auto max-w-7xl px-5 py-8">
       <PageHeader kicker={user?.role === "super_admin" ? "SUPER ADMIN Â· ROBOTICS CLUB KKH" : "ADMIN Â· ROBOTICS CLUB KKH"} title="Admin Dashboard" />
       <div className="mb-5 overflow-x-auto">
-        <Tabs value={tab} onChange={setTab} items={(["users", "admins", "xp", "components", "learning", "videos", "missions", "announcements", "competitions", "featured", "analytics", "monitoring", "capacity", "smtp"] as Tab[]).map((t) => ({ value: t, label: t === "users" ? "User Management" : t === "admins" ? "Admin Management" : t === "xp" ? "XP Rules" : t === "monitoring" ? "Database & API Monitoring" : t === "capacity" ? "EVENT CAPACITY & PLATFORM HEALTH" : t === "smtp" ? "SMTP EMAIL MONITORING" : t[0].toUpperCase() + t.slice(1) }))} />
+        <Tabs value={tab} onChange={setTab} items={(["users", "admins", "xp", "components", "learning", "videos", "missions", "announcements", "competitions", "featured", "analytics", "monitoring", "capacity"] as Tab[]).map((t) => ({ value: t, label: t === "users" ? "User Management" : t === "admins" ? "Admin Management" : t === "xp" ? "XP Rules" : t === "monitoring" ? "Database & API Monitoring" : t === "capacity" ? "EVENT CAPACITY & PLATFORM HEALTH" : t[0].toUpperCase() + t.slice(1) }))} />
       </div>
       {tab === "admins" && <AdminManagement />}
       {tab === "xp" && <XpRulesEditor />}
@@ -285,7 +284,6 @@ function Inner() {
       {tab === "analytics" && <Analytics />}
       {tab === "monitoring" && <Monitoring />}
       {tab === "capacity" && <EventCapacity />}
-      {tab === "smtp" && <SmtpMonitoring />}
     </div>
   );
 }

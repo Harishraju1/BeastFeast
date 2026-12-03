@@ -210,7 +210,7 @@ export const DEFAULT_RULES: CompetitionRules = {
 export interface StaffAccount {
   id: string;
   name: string;
-  email: string;
+  niatId: string | null;
   role: Profile["role"];
   createdAt: string;
 }
@@ -238,12 +238,21 @@ export interface PrivateDetails {
   legacyStudentId: string | null;
 }
 
+export interface NewAccountInput {
+  niatId: string;
+  name: string;
+  campus: string;
+  /** initial password chosen by the administrator */
+  password: string;
+  role: "student" | "admin";
+}
+
+/** Local mode only: the first account on this browser (cloud accounts are created by administrators). */
 export interface SignUpInput {
   name: string;
-  email: string;
   password: string;
-  /** +919876543210 */
-  phone: string;
+  /** +919876543210 (optional) */
+  phone?: string;
   /** e.g. N24H0180001 or N24H01B0002 */
   niatId: string;
   /** campus / college name, e.g. KKH */
@@ -307,7 +316,10 @@ export interface AdminUserQuery {
 export interface Backend {
   readonly mode: "local" | "supabase";
   currentUser(): Promise<Profile | null>;
-  signUp(input: SignUpInput): Promise<Profile>;
+  /** Local mode only: true while this browser has no accounts yet (the first one becomes its Super Admin). */
+  needsSetup(): Promise<boolean>;
+  /** Local mode only: create this browser's first account (its Super Admin). Cloud mode has no public sign-up. */
+  setupDevice(input: SignUpInput): Promise<Profile>;
   /** The signed-in student's own phone / NIAT ID. */
   getMyDetails(): Promise<PrivateDetails>;
   /** Adds missing details. A NIAT ID can be set once; the phone can be updated. Validated on the server. */
@@ -339,29 +351,23 @@ export interface Backend {
   uploadVideoAsset(kind: "video" | "thumb", videoId: string, file: File, opts?: UploadOptions): Promise<string>;
   /** A playable / displayable URL for an uploaded file (cloud: a signed URL valid for an hour). */
   videoAssetUrl(path: string): Promise<string | null>;
-  signIn(email: string, password: string): Promise<Profile>;
-  /** Emails a password-reset link (cloud mode). Never reveals whether the email is registered. */
-  requestPasswordReset(email: string): Promise<void>;
-  /** Sends the sign-up confirmation email again (cloud mode). */
-  /** Resolves with the email request id when the server queued one (its delivery status can then be shown). */
-  resendConfirmation(email: string): Promise<{ requestId?: string } | void>;
+  /** NIAT ID + password. Cloud mode: checked on the server (/api/auth/login), which sets the session cookies. */
+  signIn(niatId: string, password: string): Promise<Profile>;
+  /** Admins: create an account (no email is involved; role "admin" only by the Super Admin). */
+  adminCreateAccount(input: NewAccountInput): Promise<{ userId?: string; message: string }>;
+  /** Admins: reset a password, or deactivate / activate an account. Resolves with a message for the admin. */
+  adminAccountAction(userId: string, action: "reset_password" | "deactivate" | "activate", password?: string): Promise<string>;
+  /** Admins: is this NIAT ID free for a new account? */
+  adminNiatAvailable(niatId: string): Promise<boolean>;
   /** One simulator heartbeat (about once a minute) for the admin health report. Cloud mode only. */
   simHeartbeat?(p: { id: string; mode: string; ended: boolean; fpsAvg: number | null; fpsMin: number | null; errors: number; heapMb: number | null }): Promise<void>;
-  /** Redeem a one-time link from an email (sign-up confirmation, resent confirmation or password reset). */
-  verifyEmailLink?(tokenHash: string, type: "signup" | "magiclink" | "recovery"): Promise<void>;
-  /** Starts "Sign in with Google" (cloud mode, only when the provider is enabled); redirects the page. */
-  signInWithGoogle(next: string): Promise<void>;
-  /** Sets a new password for the signed-in (or link-verified) user. */
-  updatePassword(newPassword: string): Promise<void>;
-  /** True when a reset link has signed the user in and they may choose a new password. */
-  hasRecoverySession(): Promise<boolean>;
   signOut(): Promise<void>;
   updateProfile(p: Partial<Profile> & { id: string }): Promise<Profile>;
   listProfiles(): Promise<Profile[]>;
   /** Super Admin only: set a user's role to student or admin (enforced on the server in cloud mode, audited). */
   setRole(userId: string, role: "student" | "admin", note?: string): Promise<void>;
-  /** Super Admin only: find a registered account by email. */
-  findUserByEmail(email: string): Promise<StaffAccount | null>;
+  /** Super Admin only: find a registered account by NIAT ID. */
+  findUserByNiat(niatId: string): Promise<StaffAccount | null>;
   /** Admins: accounts with admin or super_admin role. */
   listStaff(): Promise<StaffAccount[]>;
   /** Admins: role-change history, newest first. */
