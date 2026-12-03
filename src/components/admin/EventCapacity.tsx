@@ -6,7 +6,7 @@
  * heartbeats. Where a figure has no data yet, it says so instead of showing a made-up number.
  */
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, RefreshCw, Send } from "lucide-react";
 import { BACKEND_MODE, getBackend } from "@/lib/data";
 import { Badge, Button, Panel, Stat } from "@/components/ui";
 
@@ -24,6 +24,7 @@ interface Report {
   projects: { saves_reported: number; save_errors: number; projects_updated: number };
   database: { connections: number; active_connections: number; max_connections: number; longest_active_query_s: number; cache_hit_ratio: number | null; deadlocks: number; db_size_bytes: number };
 }
+interface Config { mode: "supabase" | "memory" | "not_configured"; serviceKey: boolean; providers: { name: string; perDay: number; perMinute: number }[]; missing: string[]; siteUrl: string }
 
 const WINDOWS = [{ h: 1, label: "1 hour" }, { h: 6, label: "6 hours" }, { h: 24, label: "24 hours" }, { h: 168, label: "7 days" }];
 const n = (v: number | null | undefined, d = 0) => (v == null ? "—" : Number(v).toLocaleString("en-IN", { maximumFractionDigits: d }));
@@ -35,8 +36,10 @@ export function EventCapacity() {
   const [hours, setHours] = useState(24);
   const [rep, setRep] = useState<Report | null>(null);
   const [rtt, setRtt] = useState<number | null>(null);
+  const [cfg, setCfg] = useState<Config | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [queueMsg, setQueueMsg] = useState<string | null>(null);
   const [auto, setAuto] = useState(true);
 
   const load = useCallback(async () => {
@@ -54,6 +57,12 @@ export function EventCapacity() {
     } finally {
       setBusy(false);
     }
+    try {
+      const res = await fetch("/api/admin/email-queue", { cache: "no-store" });
+      if (res.ok) setCfg((await res.json()) as Config);
+    } catch {
+      /* the database report still shows */
+    }
   }, [hours]);
 
   useEffect(() => {
@@ -65,9 +74,26 @@ export function EventCapacity() {
     };
   }, [auto, load]);
 
+  async function processQueue() {
+    setQueueMsg("Working the queue…");
+    try {
+      const res = await fetch("/api/admin/email-queue", { method: "POST" });
+      const j = (await res.json()) as { sent?: number; retried?: number; failed?: number; claimed?: number; quotaExhausted?: boolean; error?: string };
+      setQueueMsg(res.ok ? `Claimed ${j.claimed}, sent ${j.sent}, retrying ${j.retried}, failed ${j.failed}${j.quotaExhausted ? " — every provider is at its limit" : ""}.` : (j.error ?? "Queue run failed."));
+      void load();
+    } catch (e) {
+      setQueueMsg((e as Error).message);
+    }
+  }
+
   if (BACKEND_MODE !== "supabase") return <Panel title="Event capacity & platform health"><p className="text-sm text-muted">This report needs cloud mode (Supabase). In local mode all data stays in this browser.</p></Panel>;
 
   const ev = (k: string) => rep?.auth_events[k] ?? 0;
+  const providerCap = cfg?.providers.reduce((a, p) => a + p.perDay, 0) ?? 0;
+  const sent24 = rep ? Object.values(rep.email.by_provider_24h).reduce((a, b) => a + b, 0) : 0;
+  const emailHeadroom = cfg && cfg.mode === "supabase" ? Math.max(0, providerCap - sent24) : null;
+  const signupsOk = ev("signup_ok") + (rep?.signups_direct.ok ?? 0);
+  const signupsFailed = ev("signup_failed") + (rep?.signups_direct.failed ?? 0);
   const n429 = (rep?.api.http_429 ?? 0) + (rep?.rate_limits.db_rejected_requests ?? 0);
 
   return (
@@ -84,22 +110,54 @@ export function EventCapacity() {
           </>
         }
       >
-        <p className="text-xs text-muted">Measured figures only. Logins, saves and request timings come from students&apos; browsers (sent every 5 minutes); the rest from the database itself. Accounts are created by administrators (no public sign-up, no email).</p>
+        <p className="text-xs text-muted">Measured figures only. Logins, saves and request timings come from students&apos; browsers (sent every 5 minutes); sign-ups and emails from the server; the rest from the database itself.</p>
         {err && <p role="alert" className="mt-2 flex items-center gap-1 text-sm text-accent-ink"><AlertTriangle size={14} /> {err}</p>}
         {rep && <p className="mt-1 text-[11px] text-dim">Report built in {n(rep.report_ms)} ms · database round trip {n(rtt)} ms · {new Date(rep.to).toLocaleTimeString("en-IN")}</p>}
       </Panel>
 
+      <Panel title="Sign-up email" actions={<Button size="sm" variant="secondary" onClick={() => void processQueue()}><Send size={12} /> Process queue now</Button>}>
+        {!cfg ? <p className="text-sm text-muted">Server configuration unavailable.</p> : (
+          <div className="space-y-2 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              Mode: {cfg.mode === "supabase" ? <Badge tone="ok">server queue</Badge> : cfg.mode === "memory" ? <Badge tone="warn">load-test (memory)</Badge> : <Badge tone="warn">not configured — Supabase Auth sends the emails itself</Badge>}
+              {cfg.providers.map((p) => <Badge key={p.name} tone="brand">{p.name}: {n(p.perDay)}/day · {n(p.perMinute)}/min</Badge>)}
+            </div>
+            {cfg.missing.length > 0 && <p className="text-xs text-warn">Missing server settings: {cfg.missing.join(", ")}. Until they are set, Supabase Auth sends sign-up emails itself: through our SMTP server if Custom SMTP is set in Supabase (its hourly email limit applies), otherwise through Supabase&apos;s built-in mailer (2 per hour).</p>}
+            {emailHeadroom != null && <p className="text-xs text-muted">Email capacity left in the last 24 h: <strong>{n(emailHeadroom)}</strong> of {n(providerCap)} (pending verifications: {n(rep?.students.pending_verification)}).</p>}
+            {queueMsg && <p className="text-xs text-muted">{queueMsg}</p>}
+          </div>
+        )}
+      </Panel>
+
       {rep && (
         <>
-          <Panel title="Accounts & sign-in">
+          <Panel title="Registration & sign-in">
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
               <Stat label="Registered students" value={n(rep.students.registered)} sub={`${n(rep.students.accounts_total)} accounts in total`} />
-              <Stat label="Accounts created" value={n(rep.students.registered_in_window)} tone="ok" sub="in this window, by administrators" />
-              <Stat label="Not yet activated" value={n(rep.students.pending_verification)} sub="activate them in User Management" />
+              <Stat label="Successful registrations" value={n(signupsOk)} tone="ok" sub={`${n(rep.students.registered_in_window)} accounts created · ${n(rep.students.confirmed_in_window)} confirmed`} />
+              <Stat label="Failed registrations" value={n(signupsFailed)} tone={signupsFailed ? "accent" : "text"} sub={`${n(ev("signup_rate_limited") + rep.signups_direct.rate_limited)} rate-limited · ${n(ev("signup_duplicate"))} duplicates stopped`} />
+              <Stat label="Pending email verification" value={n(rep.students.pending_verification)} sub={`${n(ev("verify_ok"))} links confirmed · ${n(ev("verify_failed"))} failed`} />
               <Stat label="Successful logins" value={n(rep.logins.ok)} tone="ok" sub={`${n(rep.students.signed_in_in_window)} accounts signed in`} />
               <Stat label="Failed logins" value={n(rep.logins.failed)} tone={rep.logins.failed ? "accent" : "text"} sub={`success rate ${pct(rep.logins.ok, rep.logins.ok + rep.logins.failed + rep.logins.rate_limited)}`} />
-              <Stat label="Logins refused (429)" value={n(rep.logins.rate_limited)} tone={rep.logins.rate_limited ? "accent" : "text"} sub="repeated wrong passwords" />
+              <Stat label="Logins refused (429)" value={n(rep.logins.rate_limited)} tone={rep.logins.rate_limited ? "accent" : "text"} sub="per-network sign-in limit" />
+              <Stat label="Resends / resets" value={`${n(ev("resend_ok"))} / ${n(ev("reset_ok"))}`} sub={`${n(ev("resend_rate_limited") + ev("reset_rate_limited"))} held by cooldown`} />
             </div>
+          </Panel>
+
+          <Panel title="Email queue">
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+              <Stat label="Queue backlog" value={n(rep.email.backlog)} tone={rep.email.backlog ? "accent" : "text"} sub={`oldest waiting ${secs(rep.email.oldest_waiting_s)}`} />
+              <Stat label="Sent" value={n(rep.email.by_status.sent)} tone="ok" sub={`queue delay p50 ${secs(rep.email.delay_p50_s)} · p95 ${secs(rep.email.delay_p95_s)}`} />
+              <Stat label="Delivery errors" value={n((rep.email.by_status.failed ?? 0) + (rep.email.by_status.cancelled ?? 0))} tone={rep.email.by_status.failed ? "accent" : "text"} sub={`${n(rep.email.by_status.queued)} queued · ${n(rep.email.by_status.sending)} sending`} />
+              <Stat label="Supabase mailer sends" value={n(rep.email.supabase_mailer_sent)} sub="old path, limited to 2 / hour" />
+            </div>
+            {Object.keys(rep.email.by_provider_24h).length > 0 && <p className="mt-2 text-xs text-muted">Sent in the last 24 h by provider: {Object.entries(rep.email.by_provider_24h).map(([k, v]) => `${k} ${n(v)}`).join(" · ")}</p>}
+            {rep.email.recent_errors.length > 0 && (
+              <table className="mt-3 w-full text-left text-xs">
+                <thead className="text-dim"><tr><th className="py-1">When</th><th>Kind</th><th>Status</th><th>Tries</th><th>Provider</th><th>Error</th></tr></thead>
+                <tbody>{rep.email.recent_errors.map((e, i) => <tr key={i} className="border-t border-line"><td className="py-1">{new Date(e.at).toLocaleString("en-IN")}</td><td>{e.kind}</td><td>{e.status}</td><td>{e.attempts}</td><td>{e.provider ?? "—"}</td><td className="max-w-[320px] truncate" title={e.error}>{e.error}</td></tr>)}</tbody>
+              </table>
+            )}
           </Panel>
 
           <Panel title="API requests & latency">

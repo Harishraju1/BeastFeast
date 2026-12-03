@@ -1,47 +1,4 @@
-# Deployment checklist — NIAT ID login (no public sign-up, no email)
-
-Last updated: 2026-12-03 (migration 0021; the email sign-up / SMTP sections further down are **obsolete** and kept
-only for history — that code was removed).
-
-## How sign-in works now
-
-- Students and staff sign in with **NIAT ID + password** at `/login` — the only public entry point besides `/`.
-- The browser sends both to **`POST /api/auth/login`** (server). The server maps the NIAT ID to the account's internal
-  Supabase sign-in identity (`login_identity()`, service role only), Supabase Auth checks the password (bcrypt) and the
-  session is set as the usual Supabase cookies. Unknown NIAT ID and wrong password get the same answer.
-- Failed attempts: 10 per NIAT ID or 300 per network in 15 minutes (`login_guard`). Successful logins never count,
-  so a whole campus on one Wi-Fi address is not blocked by itself.
-- **Accounts are created by administrators** (Admin → User Management → Create account: NIAT ID, name, campus,
-  initial password, role). Existing accounts keep their user id, password, XP, quizzes, projects and sign-in email.
-  New accounts get the internal, undeliverable identity `<niat-id>@accounts.beastfeast.invalid` (RFC 2606 `.invalid`).
-- **Forgotten password:** an administrator sets a new one (User Management → open the account → Reset password);
-  the student is signed out everywhere. Admins can also deactivate / activate accounts. All of it is logged
-  (`admin_change_log`, never the password).
-- Pages other than `/` and `/login` need a session (`src/proxy.ts`); `/admin` is also role-checked on the server.
-
-## Steps (in this order)
-
-1. **Vercel → Project → Settings → Environment Variables (Production)** — server-only (no `NEXT_PUBLIC_`):
-   `SUPABASE_SERVICE_ROLE_KEY` (Supabase → Project Settings → API Keys → service_role), or the new secret key as
-   `SUPABASE_SECRET_KEY`. Without it `/api/auth/login` answers 503 and **nobody can sign in** — check this first.
-   You can delete the old email variables (`SMTP_URL`, `EMAIL_FROM`, `EMAIL_PROVIDERS`, `SMTP_PER_DAY`,
-   `SMTP_PER_MINUTE`, `SITE_URL`); `CRON_SECRET` is still used by the daily XP reset.
-2. `npm run db:backup`, then `npm run db:push` (applies `0021_niat_login.sql`; additive, no data changed).
-3. **Supabase → Authentication → Sign In / Providers:** turn **off** "Allow new users to sign up" and the Google
-   provider (the database already refuses public sign-ups; this stops Supabase from even trying).
-4. **Supabase → Authentication → Rate Limits:** every sign-in now reaches Supabase from Vercel's servers, so raise
-   "sign-ups and sign-ins per 5 minutes per IP" well above the default (e.g. 1,000+). Better, optional: create a new
-   secret key (`sb_secret_…`), enable `security_sb_forwarded_for_enabled` (Management API) and set
-   `SUPABASE_FORWARD_CLIENT_IP=1` in Vercel — Supabase then limits per student IP.
-5. Deploy (push to `main`), then sign in with your own NIAT ID before announcing it.
-6. Admin → User Management: activate the one existing account that never confirmed its email ("Not activated").
-
-Rollback: revert the commit (Vercel redeploys the previous version). Migration 0021 can stay — the old code ignores
-it, except that public sign-up stays closed (re-allow by restoring `enforce_signup_profile()` from migration 0017).
-
----
-
-# (Obsolete, for history) Workshop readiness with email sign-up — 2026-12-02
+# Deployment checklist — workshop readiness (≈1,000 students)
 
 Last updated: 2026-12-02 (own SMTP server for all email; migrations 0019 + 0020).
 
