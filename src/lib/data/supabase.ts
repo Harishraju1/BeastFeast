@@ -7,7 +7,7 @@ import { type SupabaseClient, createClient } from "@supabase/supabase-js";
 import { createBrowserClient } from "@supabase/ssr";
 import type { Profile, Project } from "@/lib/types";
 import type { TrackDef } from "@/lib/sim/types";
-import { type AdminContent, type Backend, type LearningActivityKind, type Progress, type QuizAttempt, type RoleAuditEntry, type StaffAccount, type XpConfig, type XpEvent, type XpEventType, LEADERBOARD_MIN_XP, type RankEvent, defaultXpConfig, type NewAccountInput, type PrivateDetails, type AdminUserQuery, type AdminUserRow, type NiatReviewRow, type StreakInfo } from "./types";
+import { type AdminContent, type Backend, type LearningActivityKind, type Progress, type QuizAttempt, type RoleAuditEntry, type StaffAccount, type XpConfig, type XpEvent, type XpEventType, LEADERBOARD_MIN_XP, type RankEvent, defaultXpConfig, type NewAccountInput, type SignUpInput, type PrivateDetails, type AdminUserQuery, type AdminUserRow, type NiatReviewRow, type StreakInfo } from "./types";
 import { computeStreak } from "@/lib/streak";
 import type { Video } from "./types";
 import { type UploadOptions, storageName, xhrUpload } from "@/lib/video/upload";
@@ -131,11 +131,14 @@ export class SupabaseBackend implements Backend {
     const row = check(await this.sb.from("profiles").select("*").eq("id", id).maybeSingle());
     return row ? toProfile(row as ProfileRow) : null;
   }
-  async needsSetup() {
-    return false; // cloud accounts are created by administrators
-  }
-  async setupDevice(): Promise<Profile> {
-    throw new Error("Accounts are created by the administrators. Please contact the administrator.");
+  async register(input: SignUpInput) {
+    // the server validates everything, creates the account (no email) and sets the session cookies
+    await siteApi("/api/auth/register", "POST", { name: input.name, phone: input.phone ?? "", niatId: input.niatId, campus: input.campus, password: input.password, confirm: input.password });
+    const { data } = await this.sb.auth.refreshSession();
+    if (!data.session) await this.sb.auth.getSession();
+    const p = await this.currentUser();
+    if (!p) throw new Error("Your account was created. Please sign in with your NIAT ID and password.");
+    return p;
   }
   async signIn(niatId: string, password: string) {
     // the server checks the NIAT ID and password and sets the session cookies on its response

@@ -1,8 +1,21 @@
 # DEVELOPMENT STATUS — BEAST FEAST
 
-Last updated: 2026-12-03 (NIAT ID login, no public sign-up or email, migration 0021)
+Last updated: 2026-12-03 (student sign-up without email, migration 0022)
 
 ## Completed modules
+
+> **2026-12-03 (later), students sign up again — without email** — migration 0022, `/api/auth/register`:
+> - The sign-up form is back with every field it had except email: Full name, Mobile number (+91), NIAT Student ID
+>   (live "already registered" check), Campus / College Name, Password, Confirm password, Profile picture (optional).
+>   Heading, wording and layout as before; "New here? Create an account" / "Already have an account? Sign in".
+> - The server validates every field, refuses a registered NIAT ID ("This NIAT ID is already registered. Please log in
+>   instead."; the unique index decides between simultaneous requests), limits sign-ups to 2,000 per network per hour,
+>   creates the account through the Auth admin API (`app_metadata.self_registered`), confirmed at creation — no email is
+>   sent — and signs the student in. New accounts get a random internal identity `<uuid>@accounts.beastfeast.invalid`
+>   (not derived from the NIAT ID). Login everywhere: NIAT ID + password; the database is the only source of truth.
+> - Admin-created accounts, password resets, deactivate/activate stay as before.
+> - Tests: sign-up rules (fields, duplicates, simultaneous requests, mismatch, rate limit) and 0022 in PostgreSQL;
+>   1,402 passing. Local-mode browser check: sign-up → signed in → sign out → NIAT login, duplicate refused.
 
 > **2026-12-03, NIAT ID + password login; public sign-up and all email removed** — details: DEPLOYMENT_CHECKLIST.md:
 > - `/login` asks only for NIAT ID + password (show/hide, loading, clear errors). `POST /api/auth/login` maps the ID to

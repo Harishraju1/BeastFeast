@@ -247,11 +247,11 @@ export interface NewAccountInput {
   role: "student" | "admin";
 }
 
-/** Local mode only: the first account on this browser (cloud accounts are created by administrators). */
+/** The student sign-up form (no email). */
 export interface SignUpInput {
   name: string;
   password: string;
-  /** +919876543210 (optional) */
+  /** +919876543210 */
   phone?: string;
   /** e.g. N24H0180001 or N24H01B0002 */
   niatId: string;
@@ -316,10 +316,8 @@ export interface AdminUserQuery {
 export interface Backend {
   readonly mode: "local" | "supabase";
   currentUser(): Promise<Profile | null>;
-  /** Local mode only: true while this browser has no accounts yet (the first one becomes its Super Admin). */
-  needsSetup(): Promise<boolean>;
-  /** Local mode only: create this browser's first account (its Super Admin). Cloud mode has no public sign-up. */
-  setupDevice(input: SignUpInput): Promise<Profile>;
+  /** A student creates their own account (no email; usable immediately; cloud: /api/auth/register sets the session). */
+  register(input: SignUpInput): Promise<Profile>;
   /** The signed-in student's own phone / NIAT ID. */
   getMyDetails(): Promise<PrivateDetails>;
   /** Adds missing details. A NIAT ID can be set once; the phone can be updated. Validated on the server. */

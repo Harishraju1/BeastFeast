@@ -1,7 +1,7 @@
 /** NIAT ID login and administrator account management (the rules behind /api/auth/login and /api/admin/accounts). */
 import { describe, expect, it } from "vitest";
-import { type AccountDeps, type LoginDeps, ACCOUNT_DEACTIVATED, ACCOUNT_NOT_ACTIVATED, LOGIN_FAILED, NIAT_TAKEN, accountAction, createAccount, internalEmailFor, loginWithNiat, passwordRuleError } from "@/lib/auth/niatAuth";
-import { campusError, normalizeCampus } from "@/lib/validation";
+import { type AccountDeps, type LoginDeps, ACCOUNT_DEACTIVATED, ACCOUNT_NOT_ACTIVATED, LOGIN_FAILED, NIAT_TAKEN, NIAT_TAKEN_SIGNUP, type RegisterDeps, accountAction, createAccount, loginWithNiat, passwordRuleError, registerStudent } from "@/lib/auth/niatAuth";
+import { campusError, mobileError, normalizeCampus, toE164India } from "@/lib/validation";
 
 interface User { id: string; email: string; password: string; niat: string; role: "student" | "admin" | "super_admin"; suspended: boolean; activated: boolean; sessions: number }
 
@@ -142,8 +142,8 @@ describe("administrator account creation", () => {
     const w = world();
     const r = await createAccount(w.accounts, admin, input, V);
     expect(r.ok).toBe(true);
-    expect(w.users[0].email).toBe(internalEmailFor("N24H01B0002"));
-    expect(w.users[0].email.endsWith(".invalid")).toBe(true);
+    expect(w.users[0].email).toMatch(/^[0-9a-f-]{36}@accounts\.beastfeast\.invalid$/);
+    expect(w.users[0].email.toLowerCase()).not.toContain("n24h01b0002"); // not derived from the NIAT ID
     expect(w.audit[0]).toMatchObject({ actorId: "a", field: "account_created" });
   });
   it("refuses a NIAT ID that is already registered (never overwrites the existing account)", async () => {
@@ -223,5 +223,71 @@ describe("password rules", () => {
     expect(passwordRuleError("short1")).not.toBeNull();
     expect(passwordRuleError("a".repeat(70) + "123")).not.toBeNull();
     expect(passwordRuleError("12345678")).not.toBeNull();
+  });
+});
+
+describe("self sign-up without email", () => {
+  const RV = { campus: campusError, normalizeCampus, mobile: mobileError, toE164: toE164India };
+  const form = { name: "Asha Rao", phone: "98765 43210", niatId: " n24h01b0002 ", campus: "  Chevella  ", password: "beast2026x", confirm: "beast2026x" };
+  function deps(w: ReturnType<typeof world>, opts: { guard?: number } = {}): RegisterDeps & { signIns: string[] } {
+    const signIns: string[] = [];
+    return {
+      signIns,
+      guard: async () => opts.guard ?? 0,
+      niatOwner: w.accounts.niatOwner,
+      createAuthUser: w.accounts.createAuthUser,
+      async signIn(email, password) {
+        const r = await w.login.passwordSignIn(email, password);
+        if (r.ok) signIns.push(email);
+        return r.ok;
+      },
+    };
+  }
+
+  it("creates the account immediately, normalises the fields and signs the student in (no email anywhere)", async () => {
+    const w = world();
+    const d = deps(w);
+    const r = await registerStudent(d, form, "203.0.113.1", RV);
+    expect(r).toMatchObject({ ok: true, signedIn: true });
+    expect(w.users).toHaveLength(1);
+    expect(w.users[0].niat).toBe("N24H01B0002");
+    expect(w.users[0].email).toMatch(/@accounts\.beastfeast\.invalid$/);
+    expect(d.signIns).toHaveLength(1);
+    // the same NIAT ID + password then works from any device
+    expect((await loginWithNiat(w.login, { niatId: "N24H01B0002", password: "beast2026x", ip: "198.51.100.9" })).ok).toBe(true);
+  });
+  it("refuses a registered NIAT ID with the sign-up message and never touches the existing account", async () => {
+    const w = world();
+    const existing = w.add({ niat: "N24H01B0002", password: "keepme2026" });
+    const r = await registerStudent(deps(w), form, "", RV);
+    expect(r).toMatchObject({ ok: false, status: 409, message: NIAT_TAKEN_SIGNUP, field: "niatId" });
+    expect(w.users).toHaveLength(1);
+    expect(existing.password).toBe("keepme2026");
+  });
+  it("two simultaneous sign-ups with one NIAT ID create exactly one account", async () => {
+    const w = world();
+    const [a, b] = await Promise.all([registerStudent(deps(w), form, "", RV), registerStudent(deps(w), { ...form, name: "Someone Else" }, "", RV)]);
+    expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+    expect([a, b].find((r) => !r.ok)).toMatchObject({ status: 409, message: NIAT_TAKEN_SIGNUP });
+    expect(w.users).toHaveLength(1);
+  });
+  it.each([
+    [{ name: "A" }, "name"],
+    [{ phone: "12345" }, "phone"],
+    [{ niatId: "" }, "niatId"],
+    [{ niatId: "N24X01B0002" }, "niatId"],
+    [{ campus: "" }, "campus"],
+    [{ password: "short1", confirm: "short1" }, "password"],
+    [{ password: "onlyletters", confirm: "onlyletters" }, "password"],
+    [{ confirm: "different2026" }, "confirm"],
+  ])("validates %j on the server", async (patch, field) => {
+    const w = world();
+    expect(await registerStudent(deps(w), { ...form, ...patch }, "", RV)).toMatchObject({ ok: false, status: 400, field });
+    expect(w.users).toHaveLength(0);
+  });
+  it("a network that is over the sign-up limit gets 429 with a wait time", async () => {
+    const w = world();
+    expect(await registerStudent(deps(w, { guard: 42 }), form, "203.0.113.1", RV)).toMatchObject({ ok: false, status: 429, retryAfter: 42 });
+    expect(w.users).toHaveLength(0);
   });
 });

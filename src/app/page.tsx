@@ -157,10 +157,10 @@ export default function Home() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="font-display text-lg font-semibold">Sign in to save robots, earn XP and climb the leaderboard.</div>
-                <div className="text-sm text-muted">Use your NIAT ID and password. Accounts are created by the club administrators.</div>
+                <div className="text-sm text-muted">Use your NIAT ID and password — new students can create an account in a minute.</div>
               </div>
               <LinkButton href="/login" variant="primary">
-                Sign in
+                Sign in / Create account
               </LinkButton>
             </div>
           </Panel>

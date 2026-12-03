@@ -1,21 +1,26 @@
 /**
- * NIAT ID + password authentication and administrator account management — the rules, independent of Supabase so
- * they can be tested. The API routes (src/app/api/auth/login, src/app/api/admin/accounts) wire them to Supabase.
+ * NIAT ID + password authentication, self sign-up without email, and administrator account management — the rules,
+ * independent of Supabase so they can be tested. The API routes (src/app/api/auth/login, src/app/api/auth/register,
+ * src/app/api/admin/accounts) wire them to Supabase.
  *
  * Design (see supabase/migrations/0021_niat_login.sql):
  *  - Supabase Auth still checks passwords (bcrypt) and issues sessions; it only knows accounts by email, so the
  *    server maps NIAT ID → the account's internal sign-in identity. Students never see or type an email.
- *  - Accounts created by administrators get the internal identity <niat>@accounts.beastfeast.invalid
- *    (".invalid" is reserved: nothing can ever be delivered there). Existing accounts keep theirs.
+ *  - New accounts (self sign-up or created by an administrator) get a random, opaque internal identity
+ *    <uuid>@accounts.beastfeast.invalid — not derived from the NIAT ID; ".invalid" is reserved, so no mail can ever be
+ *    delivered there. Existing accounts keep theirs. The NIAT ID → account mapping is profile_private (unique).
  *  - Unknown NIAT ID and wrong password get the same answer, so the login form cannot be used to find accounts.
  */
 import { NIAT_ID_RE, normalizeNiatId, niatIdError } from "@/lib/validation";
 
 export const INTERNAL_EMAIL_DOMAIN = "accounts.beastfeast.invalid";
-export const internalEmailFor = (niat: string) => `${normalizeNiatId(niat).toLowerCase()}@${INTERNAL_EMAIL_DOMAIN}`;
+/** A fresh internal sign-in identity for a new account (never shown to anyone, never emailed). */
+export const newInternalIdentity = () => `${crypto.randomUUID()}@${INTERNAL_EMAIL_DOMAIN}`;
 
 export const LOGIN_FAILED = "Incorrect NIAT ID or password.";
 export const NIAT_TAKEN = "This NIAT ID is already registered. Please contact the administrator.";
+/** shown on the public sign-up form */
+export const NIAT_TAKEN_SIGNUP = "This NIAT ID is already registered. Please log in instead.";
 export const ACCOUNT_DEACTIVATED = "This account is deactivated. Please contact the administrator.";
 export const ACCOUNT_NOT_ACTIVATED = "This account has not been activated yet. Please contact the administrator.";
 export const PASSWORD_MIN = 8;
@@ -84,7 +89,7 @@ export interface Actor {
 export interface AccountDeps {
   niatOwner(niat: string): Promise<string | null>;
   /** creates the auth user; the database trigger creates the profile and enforces NIAT ID uniqueness */
-  createAuthUser(input: { email: string; password: string; name: string; niatId: string; campus: string }): Promise<{ ok: true; userId: string } | { ok: false; duplicate: boolean; message: string }>;
+  createAuthUser(input: { email: string; password: string; name: string; niatId: string; campus: string; phone?: string; selfRegistered?: boolean }): Promise<{ ok: true; userId: string } | { ok: false; duplicate: boolean; message: string }>;
   setRole(userId: string, role: "student" | "admin"): Promise<void>;
   roleOf(userId: string): Promise<Role | null>;
   setPassword(userId: string, password: string): Promise<void>;
@@ -125,7 +130,7 @@ export async function createAccount(deps: AccountDeps, actor: Actor, input: Crea
 
   // never overwrite or reuse an account: refuse an ID that is already registered
   if (await deps.niatOwner(niat)) return { ok: false, status: 409, message: NIAT_TAKEN, field: "niatId" };
-  const made = await deps.createAuthUser({ email: internalEmailFor(niat), password, name, niatId: niat, campus: validate.normalizeCampus(campus) });
+  const made = await deps.createAuthUser({ email: newInternalIdentity(), password, name, niatId: niat, campus: validate.normalizeCampus(campus) });
   if (!made.ok) {
     // a request that raced this one may have just taken the ID (the unique index decides)
     if (made.duplicate || (await deps.niatOwner(niat))) return { ok: false, status: 409, message: NIAT_TAKEN, field: "niatId" };
@@ -173,3 +178,68 @@ export async function accountAction(deps: AccountDeps, actor: Actor, input: { us
 }
 
 export { NIAT_ID_RE };
+
+// ───────────── self sign-up (no email) ─────────────
+
+export interface RegisterInput {
+  name?: unknown;
+  phone?: unknown;
+  niatId?: unknown;
+  campus?: unknown;
+  password?: unknown;
+  confirm?: unknown;
+}
+export interface RegisterValidators {
+  campus: (c: string) => string | null;
+  normalizeCampus: (c: string) => string;
+  mobile: (p: string) => string | null;
+  toE164: (p: string) => string;
+}
+export interface RegisterDeps {
+  /** seconds to wait before another sign-up from this network (0 = go ahead) */
+  guard(ip: string): Promise<number>;
+  niatOwner(niat: string): Promise<string | null>;
+  createAuthUser: AccountDeps["createAuthUser"];
+  /** signs the new account in (sets the session cookies) */
+  signIn(email: string, password: string): Promise<boolean>;
+}
+export type RegisterOutcome =
+  | { ok: true; userId: string; signedIn: boolean }
+  | { ok: false; status: 400 | 409 | 429; message: string; field?: string; retryAfter?: number };
+
+/**
+ * A student creates their own account: every field is validated here (the form checks the same rules for instant
+ * feedback), the NIAT ID must be free, and the account is usable immediately — no email is involved anywhere.
+ */
+export async function registerStudent(deps: RegisterDeps, input: RegisterInput, ip: string, v: RegisterValidators): Promise<RegisterOutcome> {
+  const str = (x: unknown) => (typeof x === "string" ? x : "");
+  const name = str(input.name).trim().replace(/\s+/g, " ");
+  if (name.length < 2 || name.length > 80) return { ok: false, status: 400, message: "Enter your full name.", field: "name" };
+  const phone = str(input.phone);
+  const pe = v.mobile(phone);
+  if (pe) return { ok: false, status: 400, message: pe, field: "phone" };
+  const niatRaw = str(input.niatId);
+  const ne = niatIdError(niatRaw);
+  if (ne) return { ok: false, status: 400, message: ne, field: "niatId" };
+  const niat = normalizeNiatId(niatRaw);
+  const campus = str(input.campus);
+  const ce = v.campus(campus);
+  if (ce) return { ok: false, status: 400, message: ce, field: "campus" };
+  const password = str(input.password);
+  const pwe = passwordRuleError(password);
+  if (pwe) return { ok: false, status: 400, message: pwe, field: "password" };
+  if (input.confirm !== undefined && str(input.confirm) !== password) return { ok: false, status: 400, message: "The passwords do not match.", field: "confirm" };
+
+  const wait = await deps.guard(ip);
+  if (wait > 0) return { ok: false, status: 429, message: "Many accounts are being created from this network right now. Please try again in a minute.", retryAfter: wait };
+  if (await deps.niatOwner(niat)) return { ok: false, status: 409, message: NIAT_TAKEN_SIGNUP, field: "niatId" };
+  const email = newInternalIdentity();
+  const made = await deps.createAuthUser({ email, password, name, niatId: niat, campus: v.normalizeCampus(campus), phone: v.toE164(phone), selfRegistered: true });
+  if (!made.ok) {
+    // a simultaneous sign-up may have just taken the ID (the database's unique index decides)
+    if (made.duplicate || (await deps.niatOwner(niat))) return { ok: false, status: 409, message: NIAT_TAKEN_SIGNUP, field: "niatId" };
+    return { ok: false, status: 400, message: made.message };
+  }
+  const signedIn = await deps.signIn(email, password);
+  return { ok: true, userId: made.userId, signedIn };
+}

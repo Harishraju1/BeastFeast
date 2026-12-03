@@ -7,7 +7,7 @@
 import type { Profile, Project } from "@/lib/types";
 import type { TrackDef } from "@/lib/sim/types";
 import { type AdminContent, type Backend, DEFAULT_RULES, type LearningActivityKind, type Progress, type QuizAttempt, type RoleAuditEntry, type StaffAccount, type XpConfig, type XpEvent, type XpEventType, LEADERBOARD_MIN_XP, type RankEvent, defaultXpConfig, sourceOf, type SignUpInput, type PrivateDetails, type AdminUserQuery, type AdminUserRow, type NiatReviewRow, type NewAccountInput } from "./types";
-import { ACCOUNT_DEACTIVATED, LOGIN_FAILED, NIAT_TAKEN, internalEmailFor, passwordRuleError } from "@/lib/auth/niatAuth";
+import { ACCOUNT_DEACTIVATED, LOGIN_FAILED, NIAT_TAKEN, NIAT_TAKEN_SIGNUP, newInternalIdentity, passwordRuleError } from "@/lib/auth/niatAuth";
 import { blobToDataUrl, squareImage } from "@/lib/avatar-client";
 import { AVATAR_MAX_BYTES, NIAT_ID_RE, avatarFileError, campusError, mobileError, niatIdError, normalizeCampus, normalizeNiatId, toE164India } from "@/lib/validation";
 import { computeStreak } from "@/lib/streak";
@@ -167,19 +167,15 @@ export class LocalBackend implements Backend {
     return this.accounts().find((a) => a.profile.id === id)?.profile ?? null;
   }
 
-  async needsSetup() {
-    return this.accounts().length === 0;
-  }
-
-  /** The first account on this browser becomes its Super Admin (local mode only; refused once any account exists). */
-  async setupDevice(input: SignUpInput) {
-    if (this.accounts().length > 0) throw new Error("This device is already set up. Ask its administrator for an account.");
-    const profile = await this.addAccount(input, "super_admin");
+  /** Self sign-up. The first account on this browser becomes its Super Admin (local mode is single-device). */
+  async register(input: SignUpInput) {
+    const first = this.accounts().length === 0;
+    const profile = await this.addAccount(input, first ? "super_admin" : "student", NIAT_TAKEN_SIGNUP);
     write(K.session, profile.id);
     return profile;
   }
 
-  private async addAccount(input: SignUpInput, role: Profile["role"]): Promise<Profile> {
+  private async addAccount(input: SignUpInput, role: Profile["role"], takenMessage = NIAT_TAKEN): Promise<Profile> {
     const accounts = this.accounts();
     if (!input.name.trim() || input.name.trim().length < 2) throw new Error("Enter the full name.");
     const niatErr = niatIdError(input.niatId);
@@ -193,13 +189,13 @@ export class LocalBackend implements Backend {
     const campusErr = campusError(input.campus ?? "");
     if (campusErr) throw new Error(campusErr);
     const niatId = normalizeNiatId(input.niatId);
-    if (accounts.some((a) => this.details(a).niatId === niatId)) throw new Error(NIAT_TAKEN);
+    if (accounts.some((a) => this.details(a).niatId === niatId)) throw new Error(takenMessage);
     const salt = crypto.randomUUID();
     const profile: Profile = {
       id: rid("u"), name: input.name.trim(), campus: normalizeCampus(input.campus), studentId: "", avatar: null,
       role, xp: 0, createdAt: new Date().toISOString(),
     };
-    accounts.push({ profile, email: internalEmailFor(niatId), salt, hash: await sha256(salt + input.password), phone: input.phone ? toE164India(input.phone) : null, niatId, legacyStudentId: null });
+    accounts.push({ profile, email: newInternalIdentity(), salt, hash: await sha256(salt + input.password), phone: input.phone ? toE164India(input.phone) : null, niatId, legacyStudentId: null });
     write(K.accounts, accounts);
     return profile;
   }

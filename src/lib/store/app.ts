@@ -42,8 +42,8 @@ interface AppState {
   init(): Promise<void>;
   /** NIAT ID + password */
   signIn(niatId: string, password: string): Promise<void>;
-  /** local mode only: the first account on this browser */
-  setupDevice(input: SignUpInput): Promise<void>;
+  /** students create their own account (no email) */
+  signUp(input: SignUpInput): Promise<void>;
   signOut(): Promise<void>;
   refreshUser(): Promise<void>;
 
@@ -154,9 +154,9 @@ export const useApp = create<AppState>((set, get) => ({
     await be.signIn(niatId, password);
     await get().init();
   },
-  async setupDevice(input) {
+  async signUp(input) {
     const be = await getBackend();
-    await be.setupDevice(input);
+    await be.register(input);
     await get().init();
   },
   async signOut() {

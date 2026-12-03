@@ -135,6 +135,29 @@ describe("migration 0021 in PostgreSQL", () => {
     expect(await insert({ provider: "email", skip_profile_checks: true }, null)).toBe("ok");
   });
 
+  it("migration 0022: self-registered accounts (server-set flag) are accepted; the rest stays closed", async () => {
+    await db.exec("alter table public.profiles add column if not exists campus text not null default 'KKH'");
+    await db.exec(readFileSync(path.resolve(__dirname, "../../supabase/migrations/0022_self_signup_without_email.sql"), "utf8"));
+    const insert = async (app: Record<string, unknown>, niat: string | null) => {
+      await db.exec("begin");
+      try {
+        const id = crypto.randomUUID();
+        await q("insert into auth.users (id, raw_app_meta_data) values ($1, $2)", [id, JSON.stringify(app)]);
+        await q("insert into public.profiles (id) values ($1)", [id]);
+        await q("insert into public.profile_private (user_id, niat_id) values ($1, $2)", [id, niat]);
+        await db.exec("commit");
+        return "ok";
+      } catch (e) {
+        await db.exec("rollback").catch(() => undefined);
+        return (e as Error).message;
+      }
+    };
+    expect(await insert({ provider: "email", self_registered: true }, "N24H01G0001")).toBe("ok");
+    expect(await insert({ provider: "email", self_registered: true }, null)).toMatch(/NIAT/);
+    expect(await insert({ provider: "email" }, "N24H01G0002")).toMatch(/sign-up page/);
+    expect(await insert({ provider: "email", self_registered: true }, "N24H01G0001")).not.toBe("ok"); // duplicate ID
+  });
+
   it("audit log accepts the new account events", async () => {
     for (const f of ["account_created", "password_reset", "deactivated", "activated"]) await q("insert into public.admin_change_log (field, note) values ($1, 'x')", [f]);
     await expect(q("insert into public.admin_change_log (field) values ('password')")).rejects.toThrow(/check/i);

@@ -2,7 +2,7 @@
 import { type SupabaseClient, createClient } from "@supabase/supabase-js";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
-import type { AccountDeps, LoginDeps, Role } from "@/lib/auth/niatAuth";
+import type { AccountDeps, LoginDeps, RegisterDeps, Role } from "@/lib/auth/niatAuth";
 
 /**
  * Server-only Supabase access for NIAT login and account administration.
@@ -89,17 +89,17 @@ export function accountDeps(): AccountDeps {
       const rows = must(await db.from("profile_private").select("user_id").eq("niat_id", niat).limit(1)) as { user_id: string }[];
       return rows[0]?.user_id ?? null;
     },
-    async createAuthUser({ email, password, name, niatId, campus }) {
+    async createAuthUser({ email, password, name, niatId, campus, phone, selfRegistered }) {
       const { data, error } = await db.auth.admin.createUser({
         email,
         password,
-        email_confirm: true, // activated by the administrator who creates it; no email is ever sent
-        app_metadata: { created_by_admin: true },
-        user_metadata: { name, niat_id: niatId, campus },
+        email_confirm: true, // usable immediately; no email is ever sent (the identity is an undeliverable .invalid address)
+        app_metadata: selfRegistered ? { self_registered: true } : { created_by_admin: true },
+        user_metadata: { name, niat_id: niatId, campus, ...(phone ? { phone } : {}) },
       });
       if (error || !data.user) {
         const m = error?.message ?? "";
-        return { ok: false, duplicate: /already (been )?registered|already exists|duplicate|NIAT ID is already/i.test(m), message: /database error/i.test(m) ? "The account could not be created. Check the NIAT ID and campus name." : "The account could not be created. Please try again." };
+        return { ok: false, duplicate: /already (been )?registered|already exists|duplicate|NIAT ID is already/i.test(m), message: /database error/i.test(m) ? "The account could not be created. Check your NIAT ID, mobile number and campus name." : "The account could not be created. Please try again." };
       }
       return { ok: true, userId: data.user.id };
     },
@@ -127,6 +127,27 @@ export function accountDeps(): AccountDeps {
     },
     async audit({ actorId, targetId, field, note }) {
       must(await db.from("admin_change_log").insert({ actor_id: actorId, target_id: targetId, field, note: note ?? null }));
+    },
+  };
+}
+
+export function registerDeps(ip: string): RegisterDeps {
+  const db = adminClient();
+  const acc = accountDeps();
+  const login = loginDeps(ip);
+  return {
+    async guard(at) {
+      if (!at) return 0;
+      // a whole campus may register at once from one network: 2,000 sign-ups per network per hour
+      const { data, error } = await db.rpc("rl_take", { p_bucket: "signup", p_key: `ip:${at}`, p_max: 2000, p_window_s: 3600 });
+      if (error) return 0; // the limiter is a safeguard; never block sign-up because it is unavailable
+      const r = (data as { allowed: boolean; retry_after_s: number }[] | null)?.[0];
+      return r && !r.allowed ? Math.max(1, r.retry_after_s) : 0;
+    },
+    niatOwner: acc.niatOwner,
+    createAuthUser: acc.createAuthUser,
+    async signIn(email, password) {
+      return (await login.passwordSignIn(email, password)).ok;
     },
   };
 }

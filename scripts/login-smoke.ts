@@ -26,6 +26,7 @@ async function main() {
   const made = await service.auth.admin.createUser({ email, password, email_confirm: true, app_metadata: { skip_profile_checks: true }, user_metadata: { name: "Login Smoke", niat_id: niat, campus: "Smoke Test" } });
   if (made.error || !made.data.user) throw new Error(`could not create the test account: ${made.error?.message}`);
   const id = made.data.user.id;
+  const made2: string[] = [];
   try {
     const direct = await anon.auth.signInWithPassword({ email, password });
     check("Supabase Auth password sign-in works", !direct.error && !!direct.data.session, direct.error?.message);
@@ -47,8 +48,34 @@ async function main() {
       check("wrong password and unknown NIAT ID get the same 401", wrong.status === 401 && unknown.status === 401 && wb === ub, `${wrong.status}/${unknown.status}`);
       const bad = await post({ niatId: "N99X01Z0000", password });
       check("a malformed NIAT ID is rejected with 400", bad.status === 400, String(bad.status));
+
+      // ── self sign-up without email (POST /api/auth/register) ──
+      const reg = (body: unknown) => fetch(`${BASE}/api/auth/register`, { method: "POST", headers: { "content-type": "application/json", origin: BASE }, body: JSON.stringify(body) });
+      const regNiat = `N99H01W${tag}`;
+      const regPw = `Signup${randomBytes(5).toString("hex")}2`;
+      const form = { name: "Signup Smoke", phone: "9876543210", niatId: regNiat.toLowerCase(), campus: "Smoke Test", password: regPw, confirm: regPw };
+      const r1 = await reg(form);
+      if (r1.status === 404) console.log("INFO  this deployment has no sign-up route yet — sign-up checks skipped");
+      else {
+        const regCookies = r1.headers.getSetCookie?.() ?? [];
+        check("sign-up without email creates the account and signs in immediately", r1.status === 201 && regCookies.some((c) => /sb-.*-auth-token/.test(c)), `${r1.status} ${(await r1.text()).slice(0, 160)}`);
+        const row = (await service.from("profile_private").select("user_id, niat_id, phone").eq("niat_id", regNiat).maybeSingle()).data as { user_id: string; niat_id: string; phone: string } | null;
+        if (row) made2.push(row.user_id);
+        const prof = row ? ((await service.from("profiles").select("name, campus, role").eq("id", row.user_id).single()).data as { name: string; campus: string; role: string }) : null;
+        check("all sign-up fields are saved (name, NIAT ID, phone, campus) as a student", !!row && row.phone === "+919876543210" && prof?.name === "Signup Smoke" && prof?.campus === "Smoke Test" && prof?.role === "student", JSON.stringify({ phone: row?.phone, ...prof }));
+        const au = row ? (await service.auth.admin.getUserById(row.user_id)).data.user : null;
+        check("no email involved: confirmed at creation, undeliverable internal identity", !!au?.email_confirmed_at && /@accounts\.beastfeast\.invalid$/.test(au?.email ?? "") && !(au?.email ?? "").includes(regNiat.toLowerCase()), au?.email?.replace(/^[^@]+/, "…"));
+        const dup = await reg({ ...form, name: "Someone Else" });
+        check("a second sign-up with the same NIAT ID is refused", dup.status === 409 && (await dup.text()).includes("Please log in instead"), String(dup.status));
+        // a second "device": no cookies shared with the sign-up request
+        const again = await post({ niatId: regNiat, password: regPw });
+        check("the new account signs in with NIAT ID + password from another device", again.status === 200, String(again.status));
+        const mismatch = await reg({ ...form, niatId: `N99H01V${tag}`, confirm: "Different2026" });
+        check("password confirmation mismatch is rejected", mismatch.status === 400, String(mismatch.status));
+      }
     }
   } finally {
+    for (const u of made2) await service.auth.admin.deleteUser(u);
     await service.from("login_attempts").delete().like("niat_id", "N99H01%");
     const del = await service.auth.admin.deleteUser(id);
     console.log(del.error ? `WARN  could not delete the test account: ${del.error.message}` : "cleaned up the test account");
