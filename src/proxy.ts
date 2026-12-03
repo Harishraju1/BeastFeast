@@ -2,16 +2,31 @@ import { createServerClient } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
 
 /**
- * Runs before /admin requests (cloud mode only):
- *  1. refreshes the Supabase session cookies so the server sees a valid session, and
- *  2. sends signed-out visitors to the login page early.
- * This is the optimistic check; the authoritative role check is in src/app/admin/layout.tsx,
- * and the database itself (RLS + admin_* functions) enforces every privileged operation.
+ * Route protection (cloud mode). Runs before every page request:
+ *  - signed-out visitors may open only the home page and the login page; everything else redirects to /login?next=…
+ *  - signed-in users get their session cookies refreshed here so server code sees a valid session;
+ *  - /admin additionally checks the role on the server (src/app/admin/layout.tsx), and the database enforces every
+ *    privileged operation itself (RLS + admin_* functions + /api/admin/* role checks) — this is the first gate only.
+ * API routes, Next.js assets and public files are not matched (see config below); each API route checks its caller.
  */
+const PUBLIC_PAGES = new Set(["/", "/login"]);
+
 export async function proxy(request: NextRequest) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!url || !key) return NextResponse.next(); // local mode: data lives in the browser
+  if (!url || !key) return NextResponse.next(); // local mode: accounts live in the browser, checked by the page itself
+
+  const path = request.nextUrl.pathname;
+  const isPublic = PUBLIC_PAGES.has(path);
+  const hasSessionCookie = request.cookies.getAll().some((c) => /^sb-.*-auth-token(\.\d+)?$/.test(c.name));
+  const toLogin = () => {
+    const login = request.nextUrl.clone();
+    login.pathname = "/login";
+    login.search = `?next=${encodeURIComponent(path + request.nextUrl.search)}`;
+    return NextResponse.redirect(login);
+  };
+  // no session cookie at all: nothing to verify (no network call)
+  if (!hasSessionCookie) return isPublic ? NextResponse.next() : toLogin();
 
   let response = NextResponse.next({ request });
   const supabase = createServerClient(url, key, {
@@ -24,12 +39,10 @@ export async function proxy(request: NextRequest) {
       },
     },
   });
-  const { data } = await supabase.auth.getUser();
-  if (!data.user) {
-    const login = request.nextUrl.clone();
-    login.pathname = "/login";
-    login.search = `?next=${encodeURIComponent(request.nextUrl.pathname)}`;
-    const redirect = NextResponse.redirect(login);
+  // verifies the access token (refreshing it when it has expired); signed keys are checked locally, no round trip
+  const { data } = await supabase.auth.getClaims();
+  if (!data?.claims?.sub && !isPublic) {
+    const redirect = toLogin();
     response.cookies.getAll().forEach((c) => redirect.cookies.set(c));
     return redirect;
   }
@@ -37,5 +50,6 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/admin", "/admin/:path*"],
+  // every page except Next.js internals, API routes and files with an extension (images, fonts, icons, Monaco, …)
+  matcher: ["/((?!api/|_next/|monaco/|.*\\.[a-zA-Z0-9]+$).*)"],
 };

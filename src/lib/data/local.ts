@@ -6,7 +6,8 @@
  */
 import type { Profile, Project } from "@/lib/types";
 import type { TrackDef } from "@/lib/sim/types";
-import { type AdminContent, type Backend, DEFAULT_RULES, type LearningActivityKind, type Progress, type QuizAttempt, type RoleAuditEntry, type StaffAccount, type XpConfig, type XpEvent, type XpEventType, LEADERBOARD_MIN_XP, type RankEvent, defaultXpConfig, sourceOf, type SignUpInput, type PrivateDetails, type AdminUserQuery, type AdminUserRow, type NiatReviewRow } from "./types";
+import { type AdminContent, type Backend, DEFAULT_RULES, type LearningActivityKind, type Progress, type QuizAttempt, type RoleAuditEntry, type StaffAccount, type XpConfig, type XpEvent, type XpEventType, LEADERBOARD_MIN_XP, type RankEvent, defaultXpConfig, sourceOf, type SignUpInput, type PrivateDetails, type AdminUserQuery, type AdminUserRow, type NiatReviewRow, type NewAccountInput } from "./types";
+import { ACCOUNT_DEACTIVATED, LOGIN_FAILED, NIAT_TAKEN, internalEmailFor, passwordRuleError } from "@/lib/auth/niatAuth";
 import { blobToDataUrl, squareImage } from "@/lib/avatar-client";
 import { AVATAR_MAX_BYTES, NIAT_ID_RE, avatarFileError, campusError, mobileError, niatIdError, normalizeCampus, normalizeNiatId, toE164India } from "@/lib/validation";
 import { computeStreak } from "@/lib/streak";
@@ -98,6 +99,8 @@ interface Account {
   phone?: string | null;
   niatId?: string | null;
   legacyStudentId?: string | null;
+  /** deactivated by an administrator */
+  suspended?: boolean;
 }
 
 /** Resize to a 256 × 256 WebP data URL (local mode stores pictures in browser storage). */
@@ -164,62 +167,93 @@ export class LocalBackend implements Backend {
     return this.accounts().find((a) => a.profile.id === id)?.profile ?? null;
   }
 
-  async signUp(input: SignUpInput) {
-    const accounts = this.accounts();
-    const email = input.email.trim().toLowerCase();
-    if (!email || !input.password || input.password.length < 6) throw new Error("Enter an email and a password of at least 6 characters.");
-    if (!input.name.trim()) throw new Error("Enter your name.");
-    const niatErr = niatIdError(input.niatId);
-    if (niatErr) throw new Error(niatErr);
-    const phoneErr = mobileError(input.phone);
-    if (phoneErr) throw new Error(phoneErr);
-    const campusErr = campusError(input.campus ?? "");
-    if (campusErr) throw new Error(campusErr);
-    const niatId = normalizeNiatId(input.niatId);
-    if (accounts.some((a) => a.email === email)) throw new Error("An account with this email already exists on this device.");
-    if (accounts.some((a) => a.niatId === niatId)) throw new Error("This NIAT ID is already registered.");
-    const salt = crypto.randomUUID();
-    const profile: Profile = {
-      id: rid("u"), name: input.name.trim(), campus: normalizeCampus(input.campus), studentId: "", avatar: null,
-      role: accounts.length === 0 ? "super_admin" : "student", // the first account on a device is its Super Admin
-      xp: 0, createdAt: new Date().toISOString(),
-    };
-    accounts.push({ profile, email, salt, hash: await sha256(salt + input.password), phone: toE164India(input.phone), niatId, legacyStudentId: null });
-    write(K.accounts, accounts);
+  async needsSetup() {
+    return this.accounts().length === 0;
+  }
+
+  /** The first account on this browser becomes its Super Admin (local mode only; refused once any account exists). */
+  async setupDevice(input: SignUpInput) {
+    if (this.accounts().length > 0) throw new Error("This device is already set up. Ask its administrator for an account.");
+    const profile = await this.addAccount(input, "super_admin");
     write(K.session, profile.id);
     return profile;
   }
 
-  async signIn(email: string, password: string) {
-    const a = this.accounts().find((x) => x.email === email.trim().toLowerCase());
-    if (!a || (await sha256(a.salt + password)) !== a.hash) throw new Error("Email or password is incorrect.");
+  private async addAccount(input: SignUpInput, role: Profile["role"]): Promise<Profile> {
+    const accounts = this.accounts();
+    if (!input.name.trim() || input.name.trim().length < 2) throw new Error("Enter the full name.");
+    const niatErr = niatIdError(input.niatId);
+    if (niatErr) throw new Error(niatErr);
+    const pwErr = passwordRuleError(input.password);
+    if (pwErr) throw new Error(pwErr);
+    if (input.phone) {
+      const phoneErr = mobileError(input.phone);
+      if (phoneErr) throw new Error(phoneErr);
+    }
+    const campusErr = campusError(input.campus ?? "");
+    if (campusErr) throw new Error(campusErr);
+    const niatId = normalizeNiatId(input.niatId);
+    if (accounts.some((a) => this.details(a).niatId === niatId)) throw new Error(NIAT_TAKEN);
+    const salt = crypto.randomUUID();
+    const profile: Profile = {
+      id: rid("u"), name: input.name.trim(), campus: normalizeCampus(input.campus), studentId: "", avatar: null,
+      role, xp: 0, createdAt: new Date().toISOString(),
+    };
+    accounts.push({ profile, email: internalEmailFor(niatId), salt, hash: await sha256(salt + input.password), phone: input.phone ? toE164India(input.phone) : null, niatId, legacyStudentId: null });
+    write(K.accounts, accounts);
+    return profile;
+  }
+
+  async signIn(niatId: string, password: string) {
+    const e = niatIdError(niatId);
+    if (e) throw new Error(e);
+    if (!password) throw new Error("Enter your password.");
+    const v = normalizeNiatId(niatId);
+    const a = this.accounts().find((x) => this.details(x).niatId === v);
+    if (!a || (await sha256(a.salt + password)) !== a.hash) throw new Error(LOGIN_FAILED);
+    if (a.suspended) throw new Error(ACCOUNT_DEACTIVATED);
     write(K.session, a.profile.id);
     return a.profile;
+  }
+
+  async adminCreateAccount(input: NewAccountInput) {
+    const me = this.me();
+    if (!isStaff(me.profile.role)) throw new Error("Administrator access required.");
+    if (input.role === "admin" && me.profile.role !== "super_admin") throw new Error("Only the Super Admin can create administrator accounts.");
+    const p = await this.addAccount({ name: input.name, niatId: input.niatId, campus: input.campus, password: input.password }, input.role === "admin" ? "admin" : "student");
+    return { userId: p.id, message: `Account created for ${normalizeNiatId(input.niatId)}.` };
+  }
+
+  async adminAccountAction(userId: string, action: "reset_password" | "deactivate" | "activate", password?: string) {
+    const me = this.me();
+    if (!isStaff(me.profile.role)) throw new Error("Administrator access required.");
+    const accounts = this.accounts();
+    const a = accounts.find((x) => x.profile.id === userId);
+    if (!a) throw new Error("Unknown account.");
+    if (a.profile.role === "super_admin" && a.profile.id !== me.profile.id) throw new Error("The Super Admin account is protected.");
+    if (a.profile.role === "admin" && me.profile.role !== "super_admin" && a.profile.id !== me.profile.id) throw new Error("Only the Super Admin can manage administrator accounts.");
+    if (action === "reset_password") {
+      const pe = passwordRuleError(password ?? "");
+      if (pe) throw new Error(pe);
+      a.salt = crypto.randomUUID();
+      a.hash = await sha256(a.salt + password);
+      write(K.accounts, accounts);
+      return "Password reset.";
+    }
+    if (action === "deactivate" && a.profile.id === me.profile.id) throw new Error("You cannot deactivate your own account.");
+    a.suspended = action === "deactivate";
+    write(K.accounts, accounts);
+    return action === "deactivate" ? "Account deactivated." : "Account activated.";
+  }
+
+  async adminNiatAvailable(niatId: string) {
+    const v = normalizeNiatId(niatId);
+    return !this.accounts().some((x) => this.details(x).niatId === v);
   }
 
   async signOut() {
     localStorage.removeItem(K.session);
   }
-  async requestPasswordReset(): Promise<void> {
-    throw new Error("Local mode has no email service. Ask this device's Super Admin, or create a new local account.");
-  }
-  async resendConfirmation(): Promise<void> {
-    throw new Error("Local mode accounts do not need email confirmation.");
-  }
-  async signInWithGoogle(): Promise<void> {
-    throw new Error("Google sign-in is only available in cloud mode.");
-  }
-  async updatePassword(newPassword: string) {
-    const accounts = this.accounts();
-    const a = accounts.find((x) => x.profile.id === this.me().profile.id)!;
-    a.salt = crypto.randomUUID();
-    a.hash = await sha256(a.salt + newPassword);
-    write(K.accounts, accounts);
-  }
-  async hasRecoverySession() {
-    return !!(await this.currentUser());
-  }
-
   async updateProfile(p: Partial<Profile> & { id: string }) {
     const accounts = this.accounts();
     const a = accounts.find((x) => x.profile.id === p.id);
@@ -313,7 +347,7 @@ export class LocalBackend implements Backend {
         return {
           id: a.profile.id, name: a.profile.name, email: a.email, phone: d.phone, niatId: d.niatId, legacyStudentId: d.legacyStudentId, avatar: a.profile.avatar,
           role: a.profile.role, xp: a.profile.xp, dailyXp: a.profile.dailyXp ?? 0, rankLevel: Math.max(a.profile.rankLevel ?? 1, levelForXp(a.profile.xp)),
-          createdAt: a.profile.createdAt, lastSignInAt: null, status: "active", campus: a.profile.campus ?? "",
+          createdAt: a.profile.createdAt, lastSignInAt: null, status: a.suspended ? "suspended" : "active", campus: a.profile.campus ?? "",
         };
       })
       .filter((r) => { const c = (q.campus ?? "").trim().toLowerCase(); return !c || (c === "(none)" ? !r.campus : r.campus.toLowerCase().includes(c)); })
@@ -393,11 +427,12 @@ export class LocalBackend implements Backend {
     write(K.roleAudit, [entry, ...read<RoleAuditEntry[]>(K.roleAudit, [])]);
   }
 
-  async findUserByEmail(email: string): Promise<StaffAccount | null> {
+  async findUserByNiat(niatId: string): Promise<StaffAccount | null> {
     const me = await this.currentUser();
     if (!isSuperAdmin(me?.role)) throw new Error("Only the Super Admin can look up accounts");
-    const a = this.accounts().find((x) => x.email === email.trim().toLowerCase());
-    return a ? { id: a.profile.id, name: a.profile.name, email: a.email, role: a.profile.role, createdAt: a.profile.createdAt } : null;
+    const v = normalizeNiatId(niatId);
+    const a = this.accounts().find((x) => this.details(x).niatId === v);
+    return a ? { id: a.profile.id, name: a.profile.name, niatId: this.details(a).niatId, role: a.profile.role, createdAt: a.profile.createdAt } : null;
   }
 
   async listStaff(): Promise<StaffAccount[]> {
@@ -405,7 +440,7 @@ export class LocalBackend implements Backend {
     if (!isStaff(me?.role)) throw new Error("Administrator access required");
     return this.accounts()
       .filter((a) => isStaff(a.profile.role))
-      .map((a) => ({ id: a.profile.id, name: a.profile.name, email: a.email, role: a.profile.role, createdAt: a.profile.createdAt }));
+      .map((a) => ({ id: a.profile.id, name: a.profile.name, niatId: this.details(a).niatId, role: a.profile.role, createdAt: a.profile.createdAt }));
   }
 
   async listRoleAudit(): Promise<RoleAuditEntry[]> {
