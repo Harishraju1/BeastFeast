@@ -57,10 +57,6 @@ export function AccountDetails() {
   return (
     <div className="space-y-3 text-sm">
       <p className="flex items-center gap-1.5 text-xs text-dim"><Lock size={12} /> Visible only to you and the club administrators.</p>
-      <div>
-        <div className="bf-label">Email</div>
-        <div className="break-all text-text">{d.email ?? "—"}</div>
-      </div>
       <div className="space-y-1">
         <label htmlFor="acc-phone" className="bf-label block">Mobile number</label>
         <div className="flex gap-2">
