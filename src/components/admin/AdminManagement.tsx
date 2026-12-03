@@ -7,20 +7,19 @@ import type { RoleAuditEntry, StaffAccount } from "@/lib/data/types";
 import { useApp } from "@/lib/store/app";
 import { ROLE_LABEL, isSuperAdmin } from "@/lib/roles";
 import type { Role } from "@/lib/types";
-import { NIAT_ID_EXAMPLE, niatIdError, normalizeNiatId } from "@/lib/validation";
 
 const roleTone = (r: Role) => (r === "super_admin" ? "accent" : r === "admin" ? "brand" : "dim");
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
- * Admin Management: the Super Admin promotes registered users to admin by NIAT ID, or revokes admin access.
+ * Admin Management: the Super Admin promotes registered users to admin by email, or revokes admin access.
  * Every change goes through the server-side admin_set_role() function (cloud mode), which re-checks the
  * caller's role and records the change in the audit log — this screen is only the interface.
  */
 export function AdminManagement() {
   const { user, toast } = useApp();
   const superAdmin = isSuperAdmin(user?.role);
-  const [niat, setNiat] = useState("");
+  const [email, setEmail] = useState("");
   const [searching, setSearching] = useState(false);
   const [result, setResult] = useState<StaffAccount | null | undefined>(undefined); // undefined = no search yet, null = not found
   const [searched, setSearched] = useState("");
@@ -48,14 +47,13 @@ export function AdminManagement() {
 
   async function search(e?: React.FormEvent) {
     e?.preventDefault();
-    const q = normalizeNiatId(niat);
-    const bad = niatIdError(q);
-    if (bad) return toast("error", bad);
+    const q = email.trim();
+    if (!/^\S+@\S+\.\S+$/.test(q)) return toast("error", "Enter a valid email address.");
     setSearching(true);
     setConfirm(false);
     try {
       const b = await getBackend();
-      setResult(await b.findUserByNiat(q));
+      setResult(await b.findUserByEmail(q));
       setSearched(q);
     } catch (x) {
       toast("error", errText(x));
@@ -89,8 +87,8 @@ export function AdminManagement() {
           <div className="space-y-4">
             <form onSubmit={search} className="flex items-end gap-2">
               <div className="flex-1">
-                <Field label="Registered user's NIAT ID">
-                  <input className="bf-input font-mono uppercase" placeholder={NIAT_ID_EXAMPLE} value={niat} onChange={(e) => setNiat(e.target.value.toUpperCase().replace(/\s/g, "").slice(0, 11))} autoComplete="off" spellCheck={false} />
+                <Field label="Registered user's email">
+                  <input className="bf-input" type="email" placeholder="student@example.com" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" />
                 </Field>
               </div>
               <Button type="submit" variant="secondary" disabled={searching}>
@@ -101,7 +99,7 @@ export function AdminManagement() {
             {result === null && (
               <div className="rounded-lg border border-line bg-bg2 p-4 text-sm" role="status">
                 <div className="font-semibold">No account found</div>
-                <p className="mt-1 text-muted">No account has the NIAT ID <span className="font-mono text-text">{searched}</span>. Create it in User Management first, then search again.</p>
+                <p className="mt-1 text-muted">Nobody has registered with <span className="font-mono text-text">{searched}</span>. Ask them to create a BEAST FEAST account first, then search again.</p>
               </div>
             )}
 
@@ -111,7 +109,7 @@ export function AdminManagement() {
                   <div className="min-w-0">
                     <div className="bf-label">Account found</div>
                     <div className="font-display text-lg font-semibold text-heading">{result.name}</div>
-                    <div className="truncate font-mono text-xs text-muted">{result.niatId ?? "no NIAT ID"}</div>
+                    <div className="truncate font-mono text-xs text-muted">{result.email}</div>
                   </div>
                   <Badge tone={roleTone(result.role)}>{ROLE_LABEL[result.role]}</Badge>
                 </div>
@@ -154,7 +152,7 @@ export function AdminManagement() {
                   {s.name}
                   {s.id === user?.id && <span className="text-xs text-dim">(you)</span>}
                 </div>
-                <div className="truncate font-mono text-[11px] text-dim">{s.niatId ?? "no NIAT ID"}</div>
+                <div className="truncate font-mono text-[11px] text-dim">{s.email}</div>
               </div>
               <div className="flex items-center gap-2">
                 <Badge tone={roleTone(s.role)}>{ROLE_LABEL[s.role]}</Badge>
@@ -203,6 +201,6 @@ export function AdminManagement() {
   );
 
   function confirmRevoke(s: StaffAccount) {
-    if (window.confirm(`Revoke administrator access for ${s.name} (${s.niatId ?? "no NIAT ID"})? They will become a student.`)) void changeRole(s, "student");
+    if (window.confirm(`Revoke administrator access for ${s.name} (${s.email})? They will become a student.`)) void changeRole(s, "student");
   }
 }
